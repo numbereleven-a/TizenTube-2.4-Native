@@ -63,6 +63,73 @@ test('history retries transient metadata and playback failures with bounds and s
     for(let i=11;i<=60;i++)s.c.WatchHistory.tick(i,true);
     assert.equal(s.counts().infoCalls,1);assert.equal(s.pings.length,0);
 });
+test('history retains failed watchtime ranges with bounded retries and ignores stale replies after stop or account switch',()=>{
+    const tracking={videostatsPlaybackUrl:{baseUrl:'synthetic-playback'},videostatsWatchtimeUrl:{baseUrl:'synthetic-watchtime'}};
+    function setup(onWatchtime){
+        let activeAccount='acc-1';
+        const sent=[];
+        const c={
+            Auth:{signedIn:()=>true,accounts:()=>[{key:'acc-1',active:activeAccount==='acc-1'},{key:'acc-2',active:activeAccount==='acc-2'}]},
+            DebugLog:{record(){}},
+            YouTube:{
+                historyInfo:(info,cb)=>cb(null,tracking),
+                historyPing:(url,params,cb)=>{
+                    if(url==='synthetic-playback'){cb(null);return;}
+                    sent.push({params,cb});
+                    if(onWatchtime)onWatchtime(params,cb,sent.length);
+                    else cb(null);
+                }
+            }
+        };
+        vm.createContext(c);vm.runInContext(fs.readFileSync('app/watch-history.js','utf8'),c);
+        c.WatchHistory.start({id:'synthetic-wt',cpn:'synthetic-nonce1',duration:300});
+        return {c,sent,switchAccount:k=>{activeAccount=k;}};
+    }
+    const accepted=[];
+    let h=setup((params,cb,n)=>{
+        if(n===2){cb('Network error');return;}
+        accepted.push({st:params.st,et:params.et,final:params.final});cb(null);
+    });
+    for(let i=0;i<=100;i++)h.c.WatchHistory.tick(i,true);
+    h.c.WatchHistory.stop();
+    assert.deepEqual(accepted,[
+        {st:'0.000',et:'5.000',final:'0'},
+        {st:'5.000',et:'65.000',final:'0'},
+        {st:'65.000',et:'95.000',final:'0'},
+        {st:'95.000',et:'100.000',final:'1'}
+    ]);
+
+    h=setup((params,cb,n)=>cb(n>=2?'Network error':null));
+    for(let i=0;i<=160;i++)h.c.WatchHistory.tick(i,true);
+    assert.deepEqual(h.sent.map(x=>[x.params.st,x.params.et]),[
+        ['0.000','5.000'],
+        ['5.000','35.000'],
+        ['5.000','65.000'],
+        ['5.000','95.000'],
+        ['5.000','125.000'],
+        ['125.000','155.000']
+    ]);
+
+    let pendingCb=null;
+    h=setup((params,cb,n)=>{if(n===2){pendingCb=cb;return;}cb(null);});
+    for(let i=0;i<=40;i++)h.c.WatchHistory.tick(i,true);
+    assert.ok(pendingCb);
+    h.c.WatchHistory.stop();
+    const afterStop=h.sent.length;
+    pendingCb('Network error');
+    for(let i=41;i<=80;i++)h.c.WatchHistory.tick(i,true);
+    assert.equal(h.sent.length,afterStop);
+
+    pendingCb=null;
+    h=setup((params,cb,n)=>{if(n===2){pendingCb=cb;return;}cb(null);});
+    for(let i=0;i<=40;i++)h.c.WatchHistory.tick(i,true);
+    h.switchAccount('acc-2');
+    const afterSwitch=h.sent.length;
+    pendingCb('Network error');
+    for(let i=41;i<=80;i++)h.c.WatchHistory.tick(i,true);
+    h.c.WatchHistory.stop();
+    assert.equal(h.sent.length,afterSwitch);
+});
 test('diagnostics survives restart, bounds storage and accepts only safe typed fields',()=>{
     let stored='',writes=0;const storage={getItem:()=>stored,setItem:(k,v)=>{stored=v;writes++;}};
     function load(){const c={localStorage:storage,window:{addEventListener(){}}};vm.createContext(c);vm.runInContext(fs.readFileSync('app/diagnostics.js','utf8'),c);return c.DebugLog;}

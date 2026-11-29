@@ -214,7 +214,7 @@
                 if(!item){cb('Профиль пока недоступен');return;}cb(null,{name:text(item.accountName),handle:text(item.channelHandle)});
             });
         },
-        player: function (id, cb, isCurrent,onProgress,preferAccount) {
+        player: function (id, cb, isCurrent,onProgress,preferAccount,qualitySettings) {
             if (!ready) { cb('Клиент ещё загружается'); return; }
             var cpn=(Math.random().toString(36).slice(2)+Math.random().toString(36).slice(2)).slice(0,16), meta = {};
             function progress(state){if(isCurrent&&!isCurrent())return;if(root.DebugLog)DebugLog.record('metadata',{state:state});if(onProgress)onProgress(state);}
@@ -222,7 +222,10 @@
             function signedFallback(){progress('account');historyTimestamp(function(error,stamp){if(isCurrent && !isCurrent())return;if(error){cb(error);return;}post('history','player',{videoId:id,cpn:cpn,contentCheckOk:true,racyCheckOk:true,playbackContext:{contentPlaybackContext:{html5Preference:'HTML5_PREF_WANTS',signatureTimestamp:stamp}}},function(error,data){response(error,data,'history');});});}
             function response(error,data,role){
                 if(isCurrent && !isCurrent())return;
-                if (error) { cb(error); return; }
+                if (error) {
+                    if (role === 'player' && preferAccount && Auth.signedIn()) { signedFallback(); return; }
+                    cb(error); return;
+                }
                 var details = data.videoDetails || {}, micro = (data.microformat || {}).playerMicroformatRenderer || {};
                 var title = details.title || text(micro.title);
                 var author = details.author || micro.ownerChannelName || '';
@@ -242,7 +245,8 @@
                 var formats = (data.streamingData || {}).adaptiveFormats || [];
                 var lengthSec = Number(details.lengthSeconds) || meta.duration || 0;
                 var isLive = details.isLive===true || meta.isLive===true || ((details.isLiveContent===true || meta.isLiveContent===true) && !lengthSec && !formats.some(function(f){return Number(f.contentLength)>0;}));
-                if(role==='player' && Auth.signedIn() && !root.YouTube.select({isLive:isLive,formats:formats},{codec:root.playerSettings&&root.playerSettings.codec||'h264',height:root.playerSettings&&root.playerSettings.height||1080})){signedFallback();return;}
+                var checkSettings = qualitySettings && qualitySettings.height ? qualitySettings : {codec:root.playerSettings&&root.playerSettings.codec||'h264',height:root.playerSettings&&root.playerSettings.height||1080};
+                if(role==='player' && Auth.signedIn() && !root.YouTube.select({isLive:isLive,formats:formats},checkSettings)){signedFallback();return;}
                 function done(error){if(error){cb(error);return;}cb(null, {id:id,cpn:cpn, title:title || meta.title || id, author:author || meta.author || '', published:published || meta.published || '', accountPlayer:role==='history', channelId:details.channelId || meta.channelId, tracking:data.playbackTracking, captions:((data.captions||{}).playerCaptionsTracklistRenderer||{}).captionTracks||[], duration:lengthSec, isLive:isLive,isLiveContent:details.isLiveContent===true || meta.isLiveContent===true,hasHls:!!(data.streamingData||{}).hlsManifestUrl,hasDash:!!(data.streamingData||{}).dashManifestUrl,hlsUrl:(data.streamingData||{}).hlsManifestUrl||'',formats:formats, userAgent:config[role].userAgent});}
                 if(role==='history' && formats.some(function(f){return /[?&]n=/.test(f.url||'');})){progress('prepare');StreamDecipher.fix(formats,historySource,historyPlayerUrl,function(error){
                     if(error&&!historySource){progress('account');historyTimestamp(function(loadError){if(isCurrent&&!isCurrent())return;if(loadError){done(loadError);return;}progress('prepare');StreamDecipher.fix(formats,historySource,historyPlayerUrl,done,historyStamp);},true);}

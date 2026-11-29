@@ -100,11 +100,11 @@
         if(sb.enabled)sb.load(video.id,generation,function(){return generation;},function(error,count){el('sb-status').textContent=error||'SponsorBlock · '+count+' фрагм.';segments();});
         else {el('sb-status').textContent='SponsorBlock выключен';segments();}showHud();}
     function controls(info){PlaybackControls.start(info,{toast:toast,reveal:showHud,meta:function(m){if(video!==info||!m)return;if(m.date)info.date=m.date;if(m.relativeDate)info.relativeDate=m.relativeDate;renderVideoMeta(info);},chapter:function(time){seek(time,true);},jump:function(delta){seek(position+delta,true);},pause:togglePause,sponsor:toggleSponsor,channel:function(id){back();Shell.channel(id);},quality:function(pair){DebugLog.record('quality');if(resumeAt===null && !info.isLive){resumeAt=position;resumePaused=paused;}generation++;command('stop');start(info,pair);toast('Смена качества…');}});}
-    function tryFormatFallback(info, trackIndex, code) {
+    function tryFormatFallback(info, trackIndex, code, quality) {
         var failed = currentPair && currentPair[trackIndex];
         if (!info || info.isLive || !failed || !failed.itag || formatFallbacks >= 3) return false;
         excludedItags[failed.itag] = true;
-        var nextPair = YouTube.select(info, playerSettings, excludedItags);
+        var nextPair = YouTube.select(info, quality || selectedQuality || playerSettings, excludedItags);
         if (!nextPair || nextPair[trackIndex].itag === failed.itag) return false;
         formatFallbacks++;
         DebugLog.record('metadata', {state: trackIndex ? 'audio-format-fallback' : 'video-format-fallback', code: code || 0});
@@ -123,7 +123,7 @@
         if (loading || !nativeReady) return;rememberResume();flushResume(); loading = true; var current = ++generation; command('stop'); playing = false; sb.reset(); status('Получение потоков…');
         YouTube.player(id,function (error,info) {
             if (current !== generation) return;
-            if (error) { if(keepPlayback){if(fallbackInfo&&tryFormatFallback(fallbackInfo,retryTrack,retryCode))return;fail(error);}else{loading=false;status(error);}return; }
+            if (error) { if(keepPlayback){if(fallbackInfo&&tryFormatFallback(fallbackInfo,retryTrack,retryCode,keepQuality))return;fail(error);}else{loading=false;status(error);}return; }
             if (fallbackTitle && (!info.title || info.title === info.id)) info.title = fallbackTitle;
             if (fallbackDate && !info.relativeDate) info.relativeDate = fallbackDate;
             if (fallbackInfo) {
@@ -133,12 +133,12 @@
             }
             var pair = YouTube.select(info,keepPlayback&&keepQuality?keepQuality:playerSettings);
             DebugLog.record('formats',{total:info.formats.length,direct:info.formats.filter(function(f){return !!f.url;}).length,sized:info.formats.filter(function(f){return !!f.url && Number(f.contentLength)>0;}).length,video:info.formats.filter(function(f){return /^video\//.test(f.mimeType||'');}).length,audio:info.formats.filter(function(f){return /^audio\//.test(f.mimeType||'');}).length,ok:!!pair});
-            if (!pair) {if(keepPlayback&&fallbackInfo&&tryFormatFallback(fallbackInfo,retryTrack,retryCode))return;var missing=info.formats.some(function(f){return f.url;}) && !info.formats.some(function(f){return f.url && Number(f.contentLength)>0;})?'Потоки без указанного размера пока не поддерживаются.':'Нет подходящих прямых потоков. Попробуйте другой кодек или ролик.';if(keepPlayback)fail(missing);else{loading=false;status(missing);}return;}
+            if (!pair) {if(keepPlayback&&fallbackInfo&&tryFormatFallback(fallbackInfo,retryTrack,retryCode,keepQuality))return;var missing=info.formats.some(function(f){return f.url;}) && !info.formats.some(function(f){return f.url && Number(f.contentLength)>0;})?'Потоки без указанного размера пока не поддерживаются.':'Нет подходящих прямых потоков. Попробуйте другой кодек или ролик.';if(keepPlayback)fail(missing);else{loading=false;status(missing);}return;}
             if (keepPlayback) { excludedItags = {}; formatFallbacks = 0; }
             status('');
             resumeAt=keepPlayback&&!info.isLive?(keepPosition>0?keepPosition:null):resumePosition(info);resumePaused=keepPlayback&&keepPaused;controls(info);DebugLog.record('open');DebugLog.active(true);WatchHistory.start(info);start(info,pair);
             if(keepPlayback&&keepPaused&&resumeAt===null){paused=true;command('pause');syncPause();}
-        },function(){return current===generation;},function(stage){if(current!==generation)return;var label=stage==='prepare'?'Подготовка видео… Первый запуск может занять больше времени. Назад — отменить.':stage==='account'?'Получение данных видео из аккаунта…':'Получение потоков…';if(keepPlayback){el('play-state').textContent=label;showHud();}else status(label,stage==='prepare');},preferAccount);
+        },function(){return current===generation;},function(stage){if(current!==generation)return;var label=stage==='prepare'?'Подготовка видео… Первый запуск может занять больше времени. Назад — отменить.':stage==='account'?'Получение данных видео из аккаунта…':'Получение потоков…';if(keepPlayback){el('play-state').textContent=label;showHud();}else status(label,stage==='prepare');},preferAccount,keepPlayback&&keepQuality?keepQuality:null);
     }
     function back(finished) {
         if(loading && nativeReady && !playing){if(el('home').hidden){StreamDecipher.cancel();fail('');return;}generation++;loading=false;StreamDecipher.cancel();status('');return;}
@@ -243,12 +243,12 @@
             }
             if (m.code === -12 && (m.state === 'video-append-error' || m.state === 'audio-append-error') &&
                 tryFormatFallback(video, m.state === 'audio-append-error' ? 1 : 0, m.code)) return;
-            if ((m.state === 'video-error' || m.state === 'audio-error') && nativePlayable && m.code === 0 && video && !video.isLive && streamRefreshes < 2) {
+            if ((m.state === 'video-error' || m.state === 'audio-error') && nativePlayable && (m.code === 0 || m.code === 403) && video && !video.isLive && streamRefreshes < 2) {
                 var refreshTrack = m.state === 'audio-error' ? 1 : 0;
                 streamRefreshes++;
-                DebugLog.record('metadata', {state: refreshTrack ? 'audio-stream-refresh' : 'video-stream-refresh', code: 0});
+                DebugLog.record('metadata', {state: refreshTrack ? 'audio-stream-refresh' : 'video-stream-refresh', code: m.code});
                 toast('Переподключение потока…');
-                open(video.id, video.title, !!video.accountPlayer, true, null, refreshTrack, 0);
+                open(video.id, video.title, !!video.accountPlayer, true, null, refreshTrack, m.code);
                 return;
             }
             if (m.state.indexOf('error')>=0 || m.state==='invalid-url' || m.state==='unavailable' || m.state.indexOf('unsupported')===0) { fail('Плеер: '+m.state+' ('+m.code+')'); return; }

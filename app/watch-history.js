@@ -10,15 +10,33 @@
         return 'signed-in';
     }
     function active(s){return !!s && s===current && accountKey()===s.account && !(root.playerSettings && playerSettings.pauseWatchHistory);}
+    function mergeRanges(head,tail){
+        var out=head.slice(),i,item,last;
+        for(i=0;i<tail.length;i++){
+            item=tail[i];last=out[out.length-1];
+            if(last && last.end===item.start)out[out.length-1]={start:last.start,end:item.end};
+            else out.push(item);
+        }
+        return out;
+    }
     function scheduleRetry(s){
         s.requested=false;s.attempts++;
         if(s.attempts<MAX_ATTEMPTS)s.nextAttempt=s.played+RETRY_STEP*s.attempts;
     }
     function report(s,final){
-        if(!active(s) || !s.tracking || !s.registered || !s.ranges.length)return;
+        if(!active(s) || !s.tracking || !s.registered || !s.ranges.length || (!final && s.reporting))return;
         var ranges=s.ranges;s.ranges=[];
-        YouTube.historyPing(s.tracking.watchtime,{cpn:s.cpn,st:ranges.map(function(r){return r.start.toFixed(3);}).join(','),et:ranges.map(function(r){return r.end.toFixed(3);}).join(','),cmt:s.position.toFixed(3),final:final?'1':'0'},function(error){DebugLog.record('history',{state:'watchtime',ok:!error});});
+        if(!final)s.reporting=true;
         s.lastReport=s.played;
+        YouTube.historyPing(s.tracking.watchtime,{cpn:s.cpn,st:ranges.map(function(r){return r.start.toFixed(3);}).join(','),et:ranges.map(function(r){return r.end.toFixed(3);}).join(','),cmt:s.position.toFixed(3),final:final?'1':'0'},function(error){
+            if(!final)s.reporting=false;
+            DebugLog.record('history',{state:'watchtime',ok:!error});
+            if(!error || final || !active(s))return;
+            if(s.reportRetries<MAX_ATTEMPTS){
+                s.reportRetries++;
+                s.ranges=mergeRanges(ranges,s.ranges);
+            }
+        });
     }
     function pingPlayback(s){
         YouTube.historyPing(s.tracking.playback,{cpn:s.cpn,cmt:s.ranges.length?s.ranges[0].start:0,len:s.info.duration},function(error){
@@ -43,7 +61,7 @@
         start:function(info){
             this.stop();
             var account=accountKey();
-            current=account && !(root.playerSettings && playerSettings.pauseWatchHistory)?{info:info,account:account,tracking:null,cpn:info.cpn,position:0,previous:null,played:0,ranges:[],requested:false,registered:false,attempts:0,nextAttempt:5,lastReport:0}:null;
+            current=account && !(root.playerSettings && playerSettings.pauseWatchHistory)?{info:info,account:account,tracking:null,cpn:info.cpn,position:0,previous:null,played:0,ranges:[],requested:false,registered:false,reporting:false,attempts:0,reportRetries:0,nextAttempt:5,lastReport:0}:null;
         },
         tick:function(position,playing){
             var s=current;if(!s)return;
