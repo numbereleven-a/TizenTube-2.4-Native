@@ -12,6 +12,7 @@
         tls:['auto','1.2','1.3'].indexOf(saved.tls) >= 0 ? saved.tls : 'auto', sponsor:saved.sponsor !== false,pauseAfterSeek:saved.pauseAfterSeek===true};
     playerSettings.autoplay=saved.autoplay===true;playerSettings.recommendations=saved.recommendations!==false;
     playerSettings.language=saved.language==='en'?'en':'ru';playerSettings.pauseWatchHistory=saved.pauseWatchHistory===true;
+    playerSettings.audioTrack=['auto','original','ru','en','uk','de','fr','es','it','pt','pl','tr'].indexOf(saved.audioTrack)>=0?saved.audioTrack:'auto';
     playerSettings.sponsorNotice=saved.sponsorNotice!==false;playerSettings.sponsorMarkers=saved.sponsorMarkers!==false;
     playerSettings.sponsorCategories=Array.isArray(saved.sponsorCategories)?saved.sponsorCategories.filter(function(c){return ['sponsor','selfpromo','interaction','intro','outro','preview','filler','music_offtopic'].indexOf(c)>=0;}):['sponsor','selfpromo','interaction'];
     root.saveSettings=function(){
@@ -84,11 +85,13 @@
     function start(info,pair) {
         currentPair = pair;
         selectedQuality={codec:YouTube.codec(pair[0]),height:parseInt(YouTube.qualityLabel(pair[0]),10)||pair[0].height};
+        if(pair[1]&&pair[1].audioTrack&&pair[1].audioTrack.id)selectedQuality.audioTrackId=pair[1].audioTrack.id;
         if(!el('home').hidden)Shell.remember(); video = info; position = 0; duration = info.isLive ? 0 : info.duration; playing = true; paused = seeking = nativePlayable = hudHeld = false;
         clearTimeout(seekTimer);seekTarget=null;awaitSeekResume=false;clearSeekPreview();
         syncPause();el('sponsor-segments').textContent='';
         el('home').hidden = true; el('title').textContent = info.title; renderVideoMeta(info);
-        el('format').textContent = YouTube.qualityLabel(pair[0])+' · '+pair[0].width+'×'+pair[0].height+' · '+(YouTube.codec(pair[0])==='h264'?'H.264':'VP9')+' + AAC';
+        var audioName = pair[1] && pair[1].audioTrack && pair[1].audioTrack.displayName ? ' · ' + pair[1].audioTrack.displayName : '';
+        el('format').textContent = YouTube.qualityLabel(pair[0])+' · '+pair[0].width+'×'+pair[0].height+' · '+(YouTube.codec(pair[0])==='h264'?'H.264':'VP9')+' + AAC'+audioName;
         el('play-state').textContent = 'Буферизация…'; el('sb-status').textContent = info.isLive ? 'Прямой эфир' : playerSettings.sponsor ? 'SponsorBlock · загрузка' : 'SponsorBlock выключен'; showHud();
         command('open',{live:!!info.isLive,duration:duration,userAgent:info.userAgent,mode:playerSettings.tls,tracks:pair.map(function (f) { return {url:f.url+(f.url.indexOf('?')<0?'?':'&')+'cpn='+encodeURIComponent(info.cpn),length:Number(f.contentLength)||0,fps:f.fps||30}; })});
         var current = generation; sb.reset(); sb.enabled = playerSettings.sponsor && !info.isLive;
@@ -99,7 +102,7 @@
     function toggleSponsor(){playerSettings.sponsor=!playerSettings.sponsor;saveSettings();if(video&&video.isLive){sb.enabled=false;el('sb-status').textContent='Прямой эфир';segments();showHud();return;}sb.enabled=playerSettings.sponsor;sb.waiting=null;
         if(sb.enabled)sb.load(video.id,generation,function(){return generation;},function(error,count){el('sb-status').textContent=error||'SponsorBlock · '+count+' фрагм.';segments();});
         else {el('sb-status').textContent='SponsorBlock выключен';segments();}showHud();}
-    function controls(info){PlaybackControls.start(info,{toast:toast,reveal:showHud,meta:function(m){if(video!==info||!m)return;if(m.date)info.date=m.date;if(m.relativeDate)info.relativeDate=m.relativeDate;renderVideoMeta(info);},chapter:function(time){seek(time,true);},jump:function(delta){seek(position+delta,true);},pause:togglePause,sponsor:toggleSponsor,channel:function(id){back();Shell.channel(id);},quality:function(pair){DebugLog.record('quality');if(resumeAt===null && !info.isLive){resumeAt=position;resumePaused=paused;}generation++;command('stop');start(info,pair);toast('Смена качества…');}});}
+    function controls(info){PlaybackControls.start(info,{toast:toast,reveal:showHud,meta:function(m){if(video!==info||!m)return;if(m.date)info.date=m.date;if(m.relativeDate)info.relativeDate=m.relativeDate;renderVideoMeta(info);},chapter:function(time){seek(time,true);},jump:function(delta){seek(position+delta,true);},pause:togglePause,sponsor:toggleSponsor,channel:function(id){back();Shell.channel(id);},audioTrack:function(){return currentPair&&currentPair[1]&&currentPair[1].audioTrack&&currentPair[1].audioTrack.id||'';},audio:function(track){if(!currentPair||!track||!track.format)return;if(currentPair[1]===track.format||(currentPair[1].audioTrack&&currentPair[1].audioTrack.id===track.id))return;DebugLog.record('metadata',{state:'audio-switch'});if(resumeAt===null&&!info.isLive){resumeAt=position;resumePaused=paused;}generation++;command('stop');start(info,[currentPair[0],track.format]);toast('Смена аудиодорожки…');},quality:function(pair){DebugLog.record('quality');if(resumeAt===null && !info.isLive){resumeAt=position;resumePaused=paused;}generation++;command('stop');start(info,pair);toast('Смена качества…');}});}
     function tryFormatFallback(info, trackIndex, code, quality) {
         var failed = currentPair && currentPair[trackIndex];
         if (!info || info.isLive || !failed || !failed.itag || formatFallbacks >= 3) return false;

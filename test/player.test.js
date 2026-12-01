@@ -257,3 +257,43 @@ test('searchPage supports continuations and signed player falls back when VISION
     assert.equal(c.YouTube.select(fbInfo,{codec:'vp9',height:1080},{248:true})[0].itag,137);
     assert.equal(c.YouTube.select(fbInfo,{codec:'vp9',height:1080},{140:true})[1].itag,139);
 });
+test('multi-language audio tracks follow interface language, priority language, original and manual override',()=>{
+    const c=load('app/youtube.js',{playerSettings:{codec:'h264',height:1080,language:'ru',audioTrack:'auto'}});
+    const v={itag:137,mimeType:'video/mp4; codecs="avc1.640028"',url:'https://example.test/v1080',contentLength:'100',height:1080,fps:30,bitrate:2500000};
+    const v720={itag:136,mimeType:'video/mp4; codecs="avc1.4d401f"',url:'https://example.test/v720',contentLength:'100',height:720,fps:30,bitrate:1200000};
+    const mk=(itag,br,id,name,def)=>({itag,mimeType:'audio/mp4; codecs="mp4a.40.2"',url:`https://example.test/a-${id}-${itag}`,contentLength:'100',bitrate:br,audioChannels:2,audioTrack:{id,displayName:name,audioIsDefault:!!def}});
+    const info={formats:[
+        v,v720,
+        mk(139,48000,'en.4','Английский (оригинальная)',false),
+        mk(140,128000,'en.4','Английский (оригинальная)',false),
+        mk(140,128000,'en.2','Английский (тифлокомментарий)',false),
+        mk(139,48000,'ru.3','Русский',true),
+        mk(140,128000,'ru.3','Русский',true),
+        mk(140,128000,'es-419.3','Испанский',false),
+        mk(139,48000,'ja.3','Японский',false),
+        mk(140,128000,'ja.3','Японский',false)
+    ]};
+    assert.equal(c.YouTube.select(info,{codec:'h264',height:1080})[1].audioTrack.id,'ru.3');
+    assert.equal(c.YouTube.select(info,{codec:'h264',height:1080})[1].itag,140);
+    c.playerSettings.audioTrack='original';
+    assert.equal(c.YouTube.select(info,{codec:'h264',height:1080})[1].audioTrack.id,'en.4');
+    c.playerSettings.audioTrack='auto';c.playerSettings.language='en';
+    assert.equal(c.YouTube.select(info,{codec:'h264',height:1080})[1].audioTrack.id,'en.4');
+    c.playerSettings.audioTrack='es';
+    assert.equal(c.YouTube.select(info,{codec:'h264',height:1080})[1].audioTrack.id,'es-419.3');
+    c.playerSettings.audioTrack='uk';
+    assert.equal(c.YouTube.select(info,{codec:'h264',height:1080})[1].audioTrack.id,'en.4');
+    const manual=c.YouTube.select(info,{codec:'h264',height:1080,audioTrackId:'ja.3'});
+    assert.equal(manual[1].audioTrack.id,'ja.3');assert.equal(manual[1].itag,140);
+    const manualFallback=c.YouTube.select(info,{codec:'h264',height:1080,audioTrackId:'ja.3'},{140:true});
+    assert.equal(manualFallback[1].audioTrack.id,'ja.3');assert.equal(manualFallback[1].itag,139);
+    c.playerSettings.audioTrack='auto';c.playerSettings.language='ru';
+    const tracks=c.YouTube.audioTracks(info);
+    assert.equal(tracks.length,5);
+    assert.equal(tracks[0].id,'en.4');assert.equal(tracks[1].id,'ru.3');
+    assert.equal(tracks[1].format.itag,140);
+    const qualities=c.YouTube.qualities(info,'h264','ja.3');
+    assert.equal(qualities.length,2);
+    assert.equal(qualities[0][1].audioTrack.id,'ja.3');
+    assert.equal(qualities[1][1].audioTrack.id,'ja.3');
+});

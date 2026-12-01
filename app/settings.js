@@ -32,10 +32,16 @@
         row('Уведомление о пропуске · '+label(playerSettings.sponsorNotice),function(){toggle('Уведомление о пропуске','sponsorNotice','Показывать сообщение при автоматическом пропуске.');});render('Настройки SponsorBlock');
     }
     function accounts(){clean();page='accounts';row('Назад',main);Auth.accounts().forEach(function(a,index){row((a.active?'✓ ':'')+(a.name||a.handle||t('Аккаунт')+' '+(index+1)),function(){Auth.select(a.key);Shell.select('account');},a.handle);});row('Добавить аккаунт по QR-коду',function(){Shell.addAccount();});if(Auth.signedIn())row('Выйти из текущего аккаунта',function(){confirmation('Выйти из текущего аккаунта','Другие сохранённые аккаунты останутся на телевизоре.',function(){Auth.signOut();Shell.select('account');});});render('Аккаунты');}
+    var audioLabels={auto:'По языку интерфейса',original:'Оригинал',ru:'Русский',en:'English',uk:'Українська',de:'Deutsch',fr:'Français',es:'Español',it:'Italiano',pt:'Português',pl:'Polski',tr:'Türkçe'};
     function playback(){clean();page='playback';row('Назад',main);
         row('Автовоспроизведение следующего видео · '+label(playerSettings.autoplay),function(){toggle('Автовоспроизведение следующего видео','autoplay','Сразу после окончания ролика воспроизводить следующее видео, предложенное YouTube.');});
         row('Кодек · '+(playerSettings.codec==='vp9'?'VP9':'H.264'),function(){choose('Кодек','codec',[['h264','H.264'],['vp9','VP9']],'Предпочтительный аппаратный видеокодек. VP9 позволяет смотреть 1440p и 4K.');});
         row('Качество · '+playerSettings.height+'p',function(){choose('Качество','height',[[720,'720p'],[1080,'1080p'],[1440,'1440p'],[2160,'2160p · 4K']],'Максимальное разрешение при открытии видео.');});
+        row('Аудиодорожка · '+(audioLabels[playerSettings.audioTrack]||'По языку интерфейса'),function(){choose('Аудиодорожка','audioTrack',[
+            ['auto','По языку интерфейса'],['original','Оригинал'],['ru','Русский'],['en','English'],
+            ['uk','Українська'],['de','Deutsch'],['fr','Français'],['es','Español'],
+            ['it','Italiano'],['pt','Português'],['pl','Polski'],['tr','Türkçe']
+        ],'Язык звука при открытии видео с несколькими дорожками. Если выбранного языка нет, включается оригинал.');});
         row('Соединение TLS · '+playerSettings.tls,function(){choose('Соединение TLS','tls',[['auto','1.3 / 1.2 автоматически'],['1.3','TLS 1.3'],['1.2','TLS 1.2']],'Используется для API и нативных медиапотоков.');});
         row('После перемотки — пауза до OK · '+label(playerSettings.pauseAfterSeek),function(){toggle('После перемотки — пауза до OK','pauseAfterSeek','После ручной перемотки продолжать только по кнопке OK.');});
         render('Воспроизведение и сеть');

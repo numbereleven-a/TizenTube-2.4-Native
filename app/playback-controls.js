@@ -36,8 +36,14 @@
             chapters.forEach(function(chapter){var seconds=Math.floor(chapter.time),label=Math.floor(seconds/60)+':'+('0'+seconds%60).slice(-2);button(label+' · '+chapter.title,function(){close();hooks.chapter(chapter.time);});});
         }
         if(category==='quality'){
-        YouTube.qualities(info,playerSettings.codec).forEach(function(pair){
+        var activeAudioForQuality=hooks.audioTrack?hooks.audioTrack():'';
+        YouTube.qualities(info,playerSettings.codec,activeAudioForQuality).forEach(function(pair){
             button('Качество: '+YouTube.qualityLabel(pair[0]),function(){close();hooks.quality(pair);});});
+        }
+        if(category==='audio'){
+        var activeAudio=hooks.audioTrack?hooks.audioTrack():'';
+        (YouTube.audioTracks?YouTube.audioTracks(info):[]).forEach(function(track){
+            button('Аудио: '+track.label+(track.id===activeAudio?' ✓':''),function(){close();if(hooks.audio)hooks.audio(track);});});
         }
         if(category==='captions'){
         button('Субтитры: выключить',function(){captions(-1);close();});
@@ -59,6 +65,9 @@
             if(YouTube.chapters)YouTube.chapters(value.id,function(error,items,meta){if(info!==value)return;chapters=items||[];chaptersState=error?'error':'ready';if(!error&&meta&&hooks.meta)hooks.meta(meta);});
             el('play-pause').onclick=function(){hooks.pause();};
             el('play-quality').onclick=function(){show('quality');};
+            var audioTracks=YouTube.audioTracks?YouTube.audioTracks(value):[];
+            el('play-audio').hidden=audioTracks.length<=1;
+            el('play-audio').onclick=function(){if(!el('play-audio').hidden)show('audio');};
             el('play-like').onclick=function(){interact(liked===true?'removelike':'like');};
             el('play-subscribe').onclick=function(){interact('subscribe');};
             el('play-channel').hidden=!/^UC[\w-]{22}$/.test(value.channelId||'');
