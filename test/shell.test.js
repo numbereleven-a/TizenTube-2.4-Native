@@ -44,3 +44,28 @@ test('search button D-pad, paginated search and signed-in retry state behave cle
     retried.cb(null,{items:items(0,15),continuation:'search-p2'});assert.equal(s.nodes.empty.hidden,true);assert.equal(s.nodes.results.children.length,12);
     s.key(40);const nextPage=s.requests.shift();assert.equal(nextPage.token,'search-p2');
 });
+test('search filters forward params and card menu supports channel jump and Watch Later actions',()=>{
+    const s=setup(),searchCalls=[],wlCalls=[],openedChannels=[];
+    s.c.YouTube.searchPage=(query,token,cb,params)=>searchCalls.push({query,token,cb,params});
+    s.c.YouTube.watchLater=(id,remove,cb)=>{wlCalls.push({id,remove});cb(null);};
+    s.c.Shell.search('music');
+    assert.equal(s.nodes['search-filters'].hidden,false);assert.equal(searchCalls.shift().params,'');
+    const liveChip=s.nodes['search-filters'].children.find(b=>b.textContent==='Эфиры');
+    liveChip.onclick();
+    const filteredCall=searchCalls.shift();assert.equal(filteredCall.params,'EgJAAQ==');
+    filteredCall.cb(null,{items:[{id:'synthetic10',title:'Live Item',channel:'Live Ch',channelId:'UC'+'c'.repeat(22),duration:'LIVE'}],continuation:''});
+    assert.equal(s.key(457),true);assert.equal(s.nodes['card-menu'].hidden,false);
+    s.nodes['card-menu'].children.find(b=>b.textContent==='Добавить в «Смотреть позже»').onclick();
+    assert.deepEqual(wlCalls[0],{id:'synthetic10',remove:false});
+    assert.equal(s.key(457),true);
+    const origChannel=s.c.Shell.channel;s.c.Shell.channel=(id,t)=>openedChannels.push({id,t});
+    s.nodes['card-menu'].children.find(b=>b.textContent==='Перейти на канал').onclick();
+    assert.equal(openedChannels[0].id,'UC'+'c'.repeat(22));
+    s.c.Shell.channel=origChannel;
+    s.c.Shell.select('later');
+    s.requests.shift().cb(null,{items:[{id:'synthetic20',title:'Later 1',channel:'Ch',duration:'5:00'}],continuation:''});
+    assert.equal(s.key(457),true);
+    s.nodes['card-menu'].children.find(b=>b.textContent==='Убрать из «Смотреть позже»').onclick();
+    assert.deepEqual(wlCalls[1],{id:'synthetic20',remove:true});
+    assert.equal(s.nodes.results.children.length,0);
+});

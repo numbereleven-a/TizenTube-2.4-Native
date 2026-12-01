@@ -112,6 +112,17 @@ test('network retries a safe pre-request failure once and completes the API resp
     c.NativeNet.receive({id:14,type:'data',body:new TextEncoder().encode('{"results":[]}').buffer});
     c.NativeNet.receive({id:14,type:'done'});
     assert.equal(results.length,6);assert.equal(results[5][1],'{"results":[]}');
+    c.NativeNet.request('https://www.youtube.com/',{headers:{}},(...args)=>results.push(args));
+    for (const [id, delay] of [[15,300],[16,900],[17,1500],[18,2500]]) {
+        c.NativeNet.receive({id,type:'error',retryable:true,error:'TCP read: -2',stage:'tls',sent:0});
+        timers.filter(t=>t.ms===delay).at(-1).cb();
+        assert.equal(sent.at(-1).id,id+1);
+        assert.equal(sent.at(-1).freshConnection,true);
+    }
+    c.NativeNet.receive({id:19,type:'headers',status:200});
+    c.NativeNet.receive({id:19,type:'data',body:new TextEncoder().encode('"VISITOR_DATA":"v"').buffer});
+    c.NativeNet.receive({id:19,type:'done'});
+    assert.equal(results.length,7);assert.equal(results[6][0],null);
 });
 
 test('ultrawide quality uses YouTube labels and exposes higher VP9 tiers without AV1',()=>{
@@ -296,4 +307,35 @@ test('multi-language audio tracks follow interface language, priority language, 
     assert.equal(qualities.length,2);
     assert.equal(qualities[0][1].audioTrack.id,'ja.3');
     assert.equal(qualities[1][1].audioTrack.id,'ja.3');
+});
+test('chapters parses views, likes, description and related; searchPage forwards filter params and parses channels; dislike and watchLater work',()=>{
+    const requests=[];
+    const config={history:{clientName:'TVHTML5',clientVersion:'5',clientNameId:7,userAgent:'synthetic'},player:{context:{},clientName:'VISIONOS',clientVersion:'1',clientNameId:101,userAgent:'synthetic'},search:{clientName:'WEB',clientVersion:'1',clientNameId:1,userAgent:'synthetic'},browse:{context:{},clientName:'TVHTML5',clientVersion:'1',clientNameId:7,userAgent:'synthetic'}};
+    function XHR(){this.open=()=>{};this.send=()=>{this.responseText=JSON.stringify(config);this.onload();};}
+    const c=load('app/youtube.js',{XMLHttpRequest:XHR,Auth:{signedIn:()=>true,token:cb=>cb(null,'synthetic-access')},NativeNet:{request:(url,options,cb)=>requests.push({url,options,cb})}});
+    c.YouTube.init(e=>assert.equal(e,null));requests.shift().cb(null,'"VISITOR_DATA":"synthetic"',200);
+    let meta;
+    c.YouTube.chapters('synthetic01',(err,chapters,m)=>{assert.equal(err,null);meta=m;});
+    requests.shift().cb(null,JSON.stringify({contents:{
+        primary:{videoPrimaryInfoRenderer:{dateText:{simpleText:'12 мая 2024 г.'},viewCount:{videoViewCountRenderer:{viewCount:{simpleText:'1 200 просмотров'}}},videoActions:{menuRenderer:{topLevelButtons:[{segmentedLikeDislikeButtonViewModel:{likeButtonViewModel:{likeButtonViewModel:{toggleButtonViewModel:{toggleButtonViewModel:{defaultButtonViewModel:{buttonViewModel:{title:'35 тыс.'}}}}}}}}]}}}},
+        secondary:{videoSecondaryInfoRenderer:{attributedDescription:{content:'Full description text'}}},
+        related:[{compactVideoRenderer:{videoId:'synthetic02',title:{simpleText:'Related video'},ownerText:{runs:[{text:'Channel Two',navigationEndpoint:{browseEndpoint:{browseId:'UC'+'a'.repeat(22)}}}]},lengthText:{simpleText:'10:00'}}}]
+    }}),200);
+    assert.equal(meta.views,'1 200 просмотров');assert.equal(meta.likes,'35 тыс.');assert.equal(meta.description,'Full description text');
+    assert.equal(meta.related.length,1);assert.equal(meta.related[0].id,'synthetic02');assert.equal(meta.related[0].channelId,'UC'+'a'.repeat(22));
+    let filtered;
+    c.YouTube.searchPage('cats','',(err,res)=>{assert.equal(err,null);filtered=res;},'EgIQAg==');
+    const searchReq=requests.shift();assert.equal(JSON.parse(searchReq.options.body).params,'EgIQAg==');
+    searchReq.cb(null,JSON.stringify({contents:[{channelRenderer:{channelId:'UC'+'b'.repeat(22),title:{simpleText:'Cat Channel'},videoCountText:{simpleText:'100K subs'},thumbnail:{thumbnails:[{url:'//yt3.ggpht.com/cat.jpg'}]}}}]}),200);
+    assert.equal(filtered.items[0].isChannel,true);assert.equal(filtered.items[0].avatar,'https://yt3.ggpht.com/cat.jpg');
+    c.YouTube.rating('synthetic01',(err,val)=>{assert.equal(err,null);assert.equal(val,'dislike');});
+    requests.shift().cb(null,JSON.stringify({likeButtonRenderer:{target:{videoId:'synthetic01'},likeStatus:'DISLIKE'}}),200);
+    let dislikeErr='unset';c.YouTube.interact('dislike','synthetic01',err=>dislikeErr=err);
+    const dislikeReq=requests.shift();assert.match(dislikeReq.url,/like\/dislike/);dislikeReq.cb(null,'{}',200);assert.equal(dislikeErr,null);
+    let wlErr='unset';c.YouTube.watchLater('synthetic01',false,err=>wlErr=err);
+    const wlAdd=requests.shift();assert.match(wlAdd.url,/browse\/edit_playlist/);assert.equal(JSON.parse(wlAdd.options.body).actions[0].action,'ACTION_ADD_VIDEO');
+    wlAdd.cb(null,JSON.stringify({status:'STATUS_SUCCEEDED'}),200);assert.equal(wlErr,null);
+    c.YouTube.watchLater('synthetic01',true,err=>wlErr=err);
+    const wlRem=requests.shift();assert.equal(JSON.parse(wlRem.options.body).actions[0].action,'ACTION_REMOVE_VIDEO_BY_VIDEO_ID');
+    wlRem.cb(null,JSON.stringify({status:'STATUS_SUCCEEDED'}),200);assert.equal(wlErr,null);
 });

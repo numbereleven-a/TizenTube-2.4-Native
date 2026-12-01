@@ -9,6 +9,8 @@ test('settings navigate with the remote, persist categories and require confirma
     c.SettingsUI.key(13);c.SettingsUI.key(40);c.SettingsUI.key(13);assert.ok(buttons()[2].textContent.startsWith('✓'));c.SettingsUI.key(40);c.SettingsUI.key(13);
     assert.equal(c.playerSettings.autoplay,true);assert.equal(saved,1);assert.equal(document.activeElement,buttons()[1]);
     c.SettingsUI.key(27);click('Аудиодорожка');click('Deutsch');assert.equal(c.playerSettings.audioTrack,'de');
+    c.SettingsUI.key(27);click('Размер субтитров');click('Крупный');assert.equal(c.playerSettings.captionSize,'large');
+    c.SettingsUI.key(27);click('Фон субтитров');click('Включено');assert.equal(c.playerSettings.captionBg,true);
     document.getElementById('settings-button').focus();c.SettingsUI.key(27);assert.match(nodes['settings-heading'].textContent,/Воспроизведение/);c.SettingsUI.key(27);
     click('Настройки SponsorBlock');click('Заставки');assert.ok(c.playerSettings.sponsorCategories.includes('intro'));
     assert.match(document.activeElement.textContent,/Заставки/);c.SettingsUI.key(37);
@@ -28,4 +30,7 @@ test('English labels and messages translate while stream numbers remain unchange
     assert.equal(c.I18n.text('Аудиодорожка · По языку интерфейса'),'Audio track · Interface language');
     assert.equal(c.I18n.text('Аудиодорожка · Оригинал'),'Audio track · Original');
     assert.equal(c.I18n.text('Аудио: Russian ✓'),'Audio: Russian ✓');
+    assert.equal(c.I18n.text('Размер субтитров · Крупный'),'Caption size · Large');
+    assert.equal(c.I18n.text('Перевести субтитры: Русский'),'Translate captions: Russian');
+    assert.equal(c.I18n.text('Повтор видео: вкл.'),'Loop video: on');
 });

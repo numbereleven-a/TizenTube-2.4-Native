@@ -68,7 +68,10 @@
                 var readOnlyPostFailed = p.request.host === 'www.youtube.com' &&
                     (p.endpoint === 'player' || p.endpoint === 'search') &&
                     p.request.method === 'POST' && m.error === 'TCP read: -2';
-                var retryLimit = readOnlyPostFailed && m.stage === 'tls' && m.sent === 0 ? (p.endpoint === 'search' ? 4 : 2) : 1;
+                var tlsHandshakeDrop = p.request.host === 'www.youtube.com' &&
+                    m.error === 'TCP read: -2' && m.stage === 'tls' && m.sent === 0;
+                var retryLimit = tlsHandshakeDrop && (p.endpoint === 'search' || (p.endpoint === 'bootstrap' && p.request.method === 'GET')) ? 4 :
+                    (readOnlyPostFailed && m.stage === 'tls' && m.sent === 0 ? 2 : 1);
                 if ((m.retryable || readOnlyPostFailed) && p.retried < retryLimit && !p.status && !p.size) {
                     delete pending[m.id]; clearTimeout(p.timer); var id=next++;
                     p.retried++;p.request.id=id;p.request.freshConnection=true;pending[id]=p;

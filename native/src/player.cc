@@ -508,7 +508,7 @@ bool NativePlayer::Network(const pp::VarDictionary& m) {
                     t->host = t->base_host; t->path = t->base_path; t->redirects = 0;
                     t->header_range = t->retries >= 1 ? !t->header_range : true;
                     t->retry_fresh = true;
-                    if (++t->retries > limit) t->error = "Media network failed";
+                    if (++t->retries + t->server_retries > limit) t->error = "Media network failed";
                     double delay = t->retries == 1 ? 0.25 : t->retries == 2 ? 0.5 : std::min(4.0, static_cast<double>(t->retries - 2));
                     t->retry_at = pp::Module::Get()->core()->GetTimeTicks() + delay;
                 } else if (!t->redirect.empty() && t->error.empty()) {
@@ -544,7 +544,7 @@ void NativePlayer::Pump(int32_t) {
         if (t.seek_pending) {
             int id = t.request; t.request = 0; t.busy = false;
             t.offset = t.seek_segment.offset; t.seek_pending = false; t.submitted = t.seek_segment.start_ms / 1000.0;
-            t.redirect.clear(); t.redirects = 0; t.server_retries = 0; t.http_retries = 0;
+            t.redirect.clear(); t.redirects = 0; t.server_retries = 0; t.http_retries = 0; t.retries = 0; t.retry_at = 0;
             pthread_mutex_unlock(&t.mutex);
             if (id) { pp::VarDictionary m; m.Set("type", "abort"); m.Set("id", id); send_(m); }
             pthread_mutex_lock(&t.mutex);

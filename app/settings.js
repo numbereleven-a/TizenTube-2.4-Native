@@ -8,7 +8,7 @@
     function render(title){heading.textContent=t(title);host.textContent='';description.textContent='';rows.forEach(function(r,index){var b=document.createElement('button');b.type='button';b.textContent=t(r.label);b.onclick=function(){r.action();};b.onfocus=function(){selected=index;description.textContent=t(r.description||'');};host.appendChild(b);});focus(0);}
     function label(value){return value?'Включено':'Отключено';}
     function goBack(){if(page==='choice')choiceBack();else if(page==='history'||page==='qr')privacy();else main();}
-    function choose(title,key,options,help){if(page!=='choice')choiceBack=page==='playback'?playback:page==='interface'?interfaceSettings:page==='sponsor'?sponsor:page==='privacy'?privacy:main;page='choice';rows=[];row('Назад',choiceBack);options.forEach(function(o){row((playerSettings[key]===o[0]?'✓ ':'')+o[1],function(){var old=playerSettings[key];playerSettings[key]=o[0];if(!saveSettings()){playerSettings[key]=old;return;}if(key==='language'){location.reload();return;}choose(title,key,options,help);focus(options.indexOf(o)+1);},help);});render(title);description.textContent=t(help||'');}
+    function choose(title,key,options,help){if(page!=='choice')choiceBack=page==='playback'?playback:page==='interface'?interfaceSettings:page==='sponsor'?sponsor:page==='privacy'?privacy:main;page='choice';rows=[];row('Назад',choiceBack);options.forEach(function(o){row((playerSettings[key]===o[0]?'✓ ':'')+o[1],function(){var old=playerSettings[key];playerSettings[key]=o[0];if(!saveSettings()){playerSettings[key]=old;return;}if(root.syncCaptionStyle)root.syncCaptionStyle();if(key==='language'){location.reload();return;}choose(title,key,options,help);focus(options.indexOf(o)+1);},help);});render(title);description.textContent=t(help||'');}
     function toggle(title,key,help){choose(title,key,[[true,'Включено'],[false,'Отключено']],help);}
     function confirmation(title,help,action){page='confirm';rows=[];row('Отмена',main);row('Подтвердить',action,help);render(title);description.textContent=t(help);}
     function accountHistory(title,help){page='history';rows=[];row('Назад',privacy);row('Открыть настройки Google по QR-коду',function(){qr('https://myactivity.google.com/product/youtube',title,help);},help);render(title);description.textContent=t(help);}
@@ -33,6 +33,7 @@
     }
     function accounts(){clean();page='accounts';row('Назад',main);Auth.accounts().forEach(function(a,index){row((a.active?'✓ ':'')+(a.name||a.handle||t('Аккаунт')+' '+(index+1)),function(){Auth.select(a.key);Shell.select('account');},a.handle);});row('Добавить аккаунт по QR-коду',function(){Shell.addAccount();});if(Auth.signedIn())row('Выйти из текущего аккаунта',function(){confirmation('Выйти из текущего аккаунта','Другие сохранённые аккаунты останутся на телевизоре.',function(){Auth.signOut();Shell.select('account');});});render('Аккаунты');}
     var audioLabels={auto:'По языку интерфейса',original:'Оригинал',ru:'Русский',en:'English',uk:'Українська',de:'Deutsch',fr:'Français',es:'Español',it:'Italiano',pt:'Português',pl:'Polski',tr:'Türkçe'};
+    var captionSizeLabels={small:'Маленький',medium:'Обычный',large:'Крупный'};
     function playback(){clean();page='playback';row('Назад',main);
         row('Автовоспроизведение следующего видео · '+label(playerSettings.autoplay),function(){toggle('Автовоспроизведение следующего видео','autoplay','Сразу после окончания ролика воспроизводить следующее видео, предложенное YouTube.');});
         row('Кодек · '+(playerSettings.codec==='vp9'?'VP9':'H.264'),function(){choose('Кодек','codec',[['h264','H.264'],['vp9','VP9']],'Предпочтительный аппаратный видеокодек. VP9 позволяет смотреть 1440p и 4K.');});
@@ -42,6 +43,8 @@
             ['uk','Українська'],['de','Deutsch'],['fr','Français'],['es','Español'],
             ['it','Italiano'],['pt','Português'],['pl','Polski'],['tr','Türkçe']
         ],'Язык звука при открытии видео с несколькими дорожками. Если выбранного языка нет, включается оригинал.');});
+        row('Размер субтитров · '+(captionSizeLabels[playerSettings.captionSize]||'Обычный'),function(){choose('Размер субтитров','captionSize',[['small','Маленький'],['medium','Обычный'],['large','Крупный']],'Размер текста субтитров на экране плеера.');});
+        row('Фон субтитров · '+label(playerSettings.captionBg),function(){toggle('Фон субтитров','captionBg','Тёмная подложка за текстом субтитров для лучшей читаемости.');});
         row('Соединение TLS · '+playerSettings.tls,function(){choose('Соединение TLS','tls',[['auto','1.3 / 1.2 автоматически'],['1.3','TLS 1.3'],['1.2','TLS 1.2']],'Используется для API и нативных медиапотоков.');});
         row('После перемотки — пауза до OK · '+label(playerSettings.pauseAfterSeek),function(){toggle('После перемотки — пауза до OK','pauseAfterSeek','После ручной перемотки продолжать только по кнопке OK.');});
         render('Воспроизведение и сеть');
