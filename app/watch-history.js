@@ -31,7 +31,8 @@
         YouTube.historyPing(s.tracking.watchtime,{cpn:s.cpn,st:ranges.map(function(r){return r.start.toFixed(3);}).join(','),et:ranges.map(function(r){return r.end.toFixed(3);}).join(','),cmt:s.position.toFixed(3),final:final?'1':'0'},function(error){
             if(!final)s.reporting=false;
             DebugLog.record('history',{state:'watchtime',ok:!error});
-            if(!error || final || !active(s))return;
+            if(!error){if(active(s))s.reportRetries=0;return;}
+            if(final || !active(s))return;
             if(s.reportRetries<MAX_ATTEMPTS){
                 s.reportRetries++;
                 s.ranges=mergeRanges(ranges,s.ranges);

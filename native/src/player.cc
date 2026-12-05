@@ -266,7 +266,10 @@ void NativePlayer::Command(const pp::VarDictionary& m) {
     if (command == "resume") { paused_ = false; if (started_) { auto cb = callbacks_.NewCallback(&NativePlayer::Operation); cb.MayForce(player_.Play(cb)); } Status(started_ ? "playing" : "buffering"); }
     if (command == "seek") {
         double target = m.Get("position").AsDouble();
-        if (live_ || !std::isfinite(target) || target < 0 || target >= duration_) { Status("seek-complete"); return; }
+        if (!attached_ || seeking_ || live_ || !std::isfinite(target) || target < 0 || target >= duration_) {
+            if (!seeking_) Status("seek-complete");
+            return;
+        }
         position_ = target; seeking_ = true;
         auto cb = callbacks_.NewCallback(&NativePlayer::SeekDone); cb.MayForce(player_.Seek(target, cb)); Status("seeking");
     }
@@ -439,17 +442,26 @@ bool NativePlayer::Network(const pp::VarDictionary& m) {
             } else if (t->status == 200) {
                 // YouTube's range query returns 200 with the requested chunk,
                 // unlike a generic HTTP Range request. Never accept a full file.
-                size_t at = headers.find("content-length: "); unsigned long long length = 0;
-                if (at == std::string::npos || sscanf(headers.c_str() + at + 16, "%llu", &length) != 1 || length != std::min<uint64_t>(kRange, t->length - t->offset)) t->error = "Invalid media chunk length";
+                std::string len_str; uint64_t length = 0;
+                if (!HeaderValue(headers, "content-length", len_str) || !ParseUnsigned(len_str, length) ||
+                    length != std::min<uint64_t>(kRange, t->length - t->offset))
+                    t->error = "Invalid media chunk length";
                 else t->range_valid = true;
             }
             else if(t->status==403 && t->http_retries==0){/* Discard this response and retry the same range once on a new connection. */}
             else if (t->status != 206) t->error = "Media HTTP " + Number(t->status);
             else {
-                size_t at = headers.find("content-range: bytes ");
-                unsigned long long start = 0, end = 0, length = 0;
-                if (at == std::string::npos || sscanf(headers.c_str() + at + 21, "%llu-%llu/%llu", &start, &end, &length) != 3 ||
-                    start != t->offset || end < start || end >= t->length || end - start >= kRange || length != t->length)
+                std::string cr;
+                uint64_t start = 0, end = 0, length = 0;
+                bool ok = HeaderValue(headers, "content-range", cr) && cr.compare(0, 6, "bytes ") == 0;
+                if (ok) {
+                    size_t dash = cr.find('-', 6), slash = dash == std::string::npos ? std::string::npos : cr.find('/', dash + 1);
+                    ok = dash != std::string::npos && slash != std::string::npos &&
+                         ParseUnsigned(cr.substr(6, dash - 6), start) &&
+                         ParseUnsigned(cr.substr(dash + 1, slash - dash - 1), end) &&
+                         ParseUnsigned(cr.substr(slash + 1), length);
+                }
+                if (!ok || start != t->offset || end < start || end >= t->length || end - start >= kRange || length != t->length)
                     t->error = "Invalid media byte range";
                 else t->range_valid = true;
             }
@@ -502,7 +514,7 @@ bool NativePlayer::Network(const pp::VarDictionary& m) {
                 }
             } else {
                 if(t->status==403 && t->http_retries==0 && t->range_received==0){
-                    ++t->http_retries;t->retry_fresh=true;t->retry_at=pp::Module::Get()->core()->GetTimeTicks()+0.25;reconnecting=true;
+                    ++t->http_retries;t->host=t->base_host;t->path=t->base_path;t->redirects=0;t->retry_fresh=true;t->retry_at=pp::Module::Get()->core()->GetTimeTicks()+0.25;reconnecting=true;
                 }else if (type == "error") {
                     int limit = (!t->header && t->offset == 0) ? 2 : 5;
                     t->host = t->base_host; t->path = t->base_path; t->redirects = 0;
@@ -638,7 +650,7 @@ void NativePlayer::AudioAdded(int32_t code, pp::AudioElementaryStream_Samsung st
     stream.SetAudioCodecType(PP_AUDIOCODEC_TYPE_SAMSUNG_AAC); stream.SetAudioCodecProfile(PP_AUDIOCODEC_PROFILE_SAMSUNG_AAC_LOW);
     stream.SetChannelLayout(t.info.channels == 1 ? PP_CHANNEL_LAYOUT_SAMSUNG_MONO : PP_CHANNEL_LAYOUT_SAMSUNG_STEREO);
     stream.SetSamplesPerSecond(t.info.sample_rate); stream.SetBitsPerChannel(16); stream.SetSampleFormat(PP_SAMPLEFORMAT_SAMSUNG_S16);
-    stream.SetCodecExtraData(t.info.codec_data.size(), t.info.codec_data.data());
+    if (!t.info.codec_data.empty()) stream.SetCodecExtraData(t.info.codec_data.size(), t.info.codec_data.data());
     t.stream.reset(new pp::AudioElementaryStream_Samsung(stream));
     auto cb = callbacks_.NewCallback(&NativePlayer::Initialized); cb.MayForce(stream.InitializeDone(cb));
 }

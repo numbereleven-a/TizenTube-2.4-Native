@@ -67,6 +67,9 @@ test('evicts decipher and diagnostics caches when localStorage throws QuotaExcee
     c.Auth.profile({name:'Synthetic',handle:'@syn'});
     assert.equal(storage.has('omega-decipher'),false);assert.equal(storage.has('ttl-diagnostics'),false);
     assert.equal(c.Auth.accounts().length,1);
+    storage.set('omega-decipher','huge');blocked=true;
+    assert.equal(c.Auth.select(c.Auth.accounts()[0].key),true);
+    assert.equal(storage.has('omega-decipher'),false);
 });
 test('device login through NativeNet handles 428 authorization_pending and 403 slow_down until 200',()=>{
     const sent=[],timers=[],events=[],storage=new Map();

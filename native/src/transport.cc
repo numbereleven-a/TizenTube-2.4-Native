@@ -82,6 +82,7 @@ public:
     void Finish(const std::string& error);
     void Prepare(const pp::VarDictionary& message);
     bool reusable() const { return reusable_; }
+    bool done() const { return done_; }
     std::string key() const { return Lower(host_) + ":" + Decimal(port_) + "|" + mode_; }
     std::string dns_key() const { return Lower(host_) + ":" + Decimal(port_); }
     pp::VarDictionary Diagnostics() const {
@@ -180,11 +181,14 @@ public:
     }
     void HandleMessage(const pp::Var& value) override {
         if (!value.is_dictionary()) return;
-        pp::VarDictionary m(value); if (m.Get("type").AsString() == "player") { player_->Command(m); return; }
-        if(m.Get("type").AsString()=="hls-start"){if(!hls_)hls_.reset(new HlsProxy(this));hls_->Start();return;}
-        if(m.Get("type").AsString()=="hls-stop"){if(hls_)hls_->Stop();return;}
-        if(m.Get("type").AsString()=="hls-response"){if(hls_)hls_->Reply(m);return;}
-        if (m.Get("type").AsString() == "listen-probe") {
+        pp::VarDictionary m(value);
+        if (!m.Get("type").is_string()) return;
+        const std::string type = m.Get("type").AsString();
+        if (type == "player") { player_->Command(m); return; }
+        if(type=="hls-start"){if(!hls_)hls_.reset(new HlsProxy(this));hls_->Start();return;}
+        if(type=="hls-stop"){if(hls_)hls_->Stop();return;}
+        if(type=="hls-response"){if(hls_)hls_->Reply(m);return;}
+        if (type == "listen-probe") {
             auto server = static_cast<const PPB_TCPServerSocket_Private*>(pp::Module::Get()->GetBrowserInterface(PPB_TCPSERVERSOCKET_PRIVATE_INTERFACE));
             auto net = static_cast<const PPB_NetAddress_Private*>(pp::Module::Get()->GetBrowserInterface(PPB_NETADDRESS_PRIVATE_INTERFACE));
             if (!server || !net || probe_server_) { pp::VarDictionary e; e.Set("type", "listen-probe"); e.Set("code", -100); PostMessage(e); return; }
@@ -192,29 +196,36 @@ public:
             const uint8_t ip[4] = {127,0,0,1}; PP_NetAddress_Private addr{}; net->CreateFromIPv4Address(ip, 0, &addr);
             auto cb=callbacks_.NewCallback(&Transport::ProbeListen); CompleteIfSynchronous(server->Listen(probe_server_,&addr,4,cb.pp_completion_callback()),cb); return;
         }
-        if (m.Get("type").AsString() == "diagnostic-setting") {
-            if (!m.Get("enabled").AsBool()) for (auto& entry : requests_) entry.second->DisableDiagnostics();
+        if (type == "diagnostic-setting") {
+            if (!(m.Get("enabled").is_bool() && m.Get("enabled").AsBool())) for (auto& entry : requests_) entry.second->DisableDiagnostics();
             return;
         }
-        if (m.Get("type").AsString() == "inspect") {
+        if (type == "inspect") {
             pp::VarArray active; uint32_t i = 0;
-            for (const auto& entry : requests_) active.Set(i++, entry.second->Diagnostics());
+            for (const auto& entry : requests_) if (!entry.second->done()) active.Set(i++, entry.second->Diagnostics());
             pp::VarDictionary d; d.Set("type", "diagnostics"); d.Set("requests", active); PostMessage(d); return;
         }
         if (!m.Get("id").is_int()) return;
         const int id = m.Get("id").AsInt();
-        if (m.Get("type").AsString() == "abort") {
+        if (type == "abort") {
             auto it = requests_.find(id);
             if (it != requests_.end()) it->second->Finish("abort");
-        } else if (m.Get("type").AsString() == "request" && !requests_.count(id)) {
-            if (requests_.size() >= 8) { pp::VarDictionary e; e.Set("type", "error"); e.Set("id", id); e.Set("error", "Connection limit"); Deliver(e); return; }
-            const std::string key = Lower(m.Get("host").AsString()) + ":" + Decimal(m.Get("port").AsInt()) + "|" + m.Get("mode").AsString();
+        } else if (type == "request" && !requests_.count(id)) {
+            size_t active_requests = 0;
+            for (const auto& entry : requests_) if (!entry.second->done()) ++active_requests;
+            if (active_requests >= 8) { pp::VarDictionary e; e.Set("type", "error"); e.Set("id", id); e.Set("error", "Connection limit"); Deliver(e); return; }
+            const std::string host = m.Get("host").is_string() ? m.Get("host").AsString() : "";
+            const int port = m.Get("port").is_int() ? m.Get("port").AsInt() : 0;
+            const std::string mode = m.Get("mode").is_string() ? m.Get("mode").AsString() : "";
+            const std::string method = m.Get("method").is_string() ? m.Get("method").AsString() : "";
+            const bool fresh = m.Get("freshConnection").is_bool() && m.Get("freshConnection").AsBool();
+            const std::string key = Lower(host) + ":" + Decimal(port) + "|" + mode;
             const double now = pp::Module::Get()->core()->GetTimeTicks();
             for (auto it = idle_.begin(); it != idle_.end();) {
                 if (now - it->at > 20) it = idle_.erase(it); else ++it;
             }
             for (auto it = idle_.begin(); it != idle_.end(); ++it) {
-                if (!m.Get("freshConnection").AsBool() && (m.Get("method").AsString()=="GET" || m.Get("method").AsString()=="HEAD") && it->request->key() == key) {
+                if (!fresh && (method == "GET" || method == "HEAD") && it->request->key() == key) {
                     requests_[id] = std::move(it->request); idle_.erase(it);
                     requests_[id]->Prepare(m); break;
                 }
@@ -588,7 +599,7 @@ bool Request::ParseHeaders(const std::string& h) {
     }
     if (!encoding.empty() && encoding != "identity" && encoding != "gzip") { Finish("Unsupported HTTP content encoding"); return false; }
     if (!transfer.empty() && transfer != "chunked") { Finish("Unsupported HTTP transfer encoding"); return false; }
-    chunked_ = transfer == "chunked"; headers_done_ = true; SetPhase(BodyPhase);
+    chunked_ = transfer == "chunked"; if (chunked_) { has_length_ = false; remaining_ = 0; } headers_done_ = true; SetPhase(BodyPhase);
     if (media_) for (const auto& field : fields) if (field.first == "content-type") {
         const std::string type = Lower(field.second);
         if (type.compare(0, 6, "audio/") == 0) track_ = "audio";
@@ -616,7 +627,7 @@ bool Request::ParseHeaders(const std::string& h) {
     return true;
 }
 bool Request::ParseResponse() {
-    if (!headers_done_) {
+    while (!headers_done_) {
         size_t end = response_.find("\r\n\r\n");
         if (end == std::string::npos) {
             if (response_.size() > 65536) { Finish("HTTP headers exceed limit"); return false; } return true;
@@ -624,7 +635,6 @@ bool Request::ParseResponse() {
         if (end > 65536) { Finish("HTTP headers exceed limit"); return false; }
         std::string h = response_.substr(0, end + 2); response_.erase(0, end + 4);
         if (!ParseHeaders(h)) return false;
-        if (!headers_done_) return ParseResponse();
     }
     if (!chunked_) {
         size_t n = has_length_ ? std::min<uint64_t>(response_.size(), remaining_) : response_.size();
@@ -639,7 +649,7 @@ bool Request::ParseResponse() {
             if (end == std::string::npos) {
                 if (response_.size() > 8192) { Finish("Chunk line exceeds limit"); return false; } return true;
             }
-            std::string size = response_.substr(0, end); size = size.substr(0, size.find(';'));
+            std::string size = Trim(response_.substr(0, end)); size = Trim(size.substr(0, size.find(';')));
             if (!Number(size, 16, &chunk_remaining_)) { Finish("Invalid chunk size"); return false; }
             response_.erase(0, end + 2); chunk_state_ = chunk_remaining_ ? 1 : 3;
         } else if (chunk_state_ == 1) {

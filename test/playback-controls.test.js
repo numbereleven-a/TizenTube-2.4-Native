@@ -268,7 +268,7 @@ test('native integration handles seek preview, idle hiding and optional pause un
     context.playerSettings.captionSize='large';context.playerSettings.captionBg=true;context.syncCaptionStyle();
     assert.equal(nodes.captions.className,'captions-large captions-bg');
     key(10009);nodes['search-form'].hidden=false;nodes.query.value='first query';nodes['search-form'].onsubmit({preventDefault(){}});
-    nodes['search-suggestions'].children=[];nodes.query.value='';nodes.query.focus();nodes.query.events.input();
+    nodes['search-suggestions'].children=[];nodes['search-suggestions'].hidden=true;nodes.query.value='';nodes.query.events.focus();
     assert.equal(nodes['search-suggestions'].hidden,false);assert.equal(nodes['search-suggestions'].children[0].textContent,'first query');
     nodes['search-suggestions'].children.at(-1).onclick();assert.equal(nodes['search-suggestions'].hidden,true);
     const v503Calls=[];
@@ -315,6 +315,21 @@ test('playback menu supports caption translation, dislike, watch later, descript
     s.nodes['play-more'].click();s.click('Похожие видео');s.click('Next Pick');assert.equal(opened[0].id,'synthetic99');
     s.nodes['play-more'].click();s.click('Дизлайк');assert.equal(s.actions.at(-1).action,'dislike');s.actions.at(-1).cb(null);
     s.nodes['play-more'].click();s.click('Добавить в «Смотреть позже»');assert.deepEqual(wlCalls[0],{id:'synthetic01',remove:false});
+    // Consecutive fmt + tlang parameters must both be stripped before appending fmt=json3&tlang=...
+    let lateChaptersCb=null,metaCalls=0;
+    s.context.YouTube.chapters=(id,cb)=>{lateChaptersCb=cb;};
+    s.context.PlaybackControls.start({...s.info,captions:[{baseUrl:'https://example.test/timedtext?v=abc&fmt=srv3&tlang=de&lang=en',languageCode:'en'}]},{...s.hooks,meta:()=>metaCalls++});
+    s.nodes['play-captions'].click();s.click('Перевести субтитры: Русский');
+    const capUrl=s.requests.at(-1).url;
+    assert.doesNotMatch(capUrl,/tlang=de/);assert.equal((capUrl.match(/tlang=/g)||[]).length,1);assert.match(capUrl,/fmt=json3&tlang=ru/);
+    // Late chapters reply after stop() must be ignored; chapters >= 1h format as H:MM:SS.
+    s.context.PlaybackControls.stop();
+    lateChaptersCb(null,[{time:5405,title:'Late'}],{views:'999'});
+    assert.equal(metaCalls,0);
+    s.context.YouTube.chapters=(id,cb)=>cb(null,[{time:5405,title:'Hour chapter'}],{});
+    s.context.PlaybackControls.start({...s.info},s.hooks);
+    s.nodes['seek-bar'].focus();s.context.PlaybackControls.key(38);s.click('Главы автора');
+    assert.ok(s.nodes['play-options'].children.some(b=>b.textContent==='1:30:05 · Hour chapter'&&b['data-no-i18n']==='1'));
 });
 test('playback menu shows audio switcher only for multi-track videos and preserves active audio on quality change',()=>{
     const s=setup(),pickedAudio=[],qualityAudioIds=[];

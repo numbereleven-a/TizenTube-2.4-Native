@@ -28,6 +28,8 @@ test('SponsorBlock merges overlaps and waits for the native seek to complete',()
     sb.tick(5.2,60,false); sb.tick(5.7,60,false); sb.tick(15,60,true); sb.tick(15,60,false);
     assert.deepEqual(seeks,[15]);
     sb.tick(6,60,false); assert.deepEqual(seeks,[15,15]); // revisiting the sponsorship skips it again
+    sb.tick(2,60,false); sb.tick(6,60,false); assert.deepEqual(seeks,[15,15,15]); // backward jump clears waiting
+    sb.reset(); sb.segments=[{start:1,end:10}]; sb.tick(2,0,false); assert.deepEqual(seeks,[15,15,15]); // unknown duration does not seek negative
 });
 test('SponsorBlock ignores an obsolete video response and handles missing segments',()=>{
     let reply, calls=0;
@@ -338,4 +340,10 @@ test('chapters parses views, likes, description and related; searchPage forwards
     c.YouTube.watchLater('synthetic01',true,err=>wlErr=err);
     const wlRem=requests.shift();assert.equal(JSON.parse(wlRem.options.body).actions[0].action,'ACTION_REMOVE_VIDEO_BY_VIDEO_ID');
     wlRem.cb(null,JSON.stringify({status:'STATUS_SUCCEEDED'}),200);assert.equal(wlErr,null);
+    let nextId='';c.YouTube.next('synthetic01',(err,id)=>{assert.equal(err,null);nextId=id;});
+    requests.shift().cb(null,JSON.stringify({contents:[
+        {channelRenderer:{channelId:'UC'+'z'.repeat(22),title:{simpleText:'Some Channel'}}},
+        {compactVideoRenderer:{videoId:'synthetic09',title:{simpleText:'Actual Next Video'}}}
+    ]}),200);
+    assert.equal(nextId,'synthetic09');
 });

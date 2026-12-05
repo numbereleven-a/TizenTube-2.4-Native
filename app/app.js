@@ -69,8 +69,9 @@
         if (!playing || seeking) return;
         if (video && video.isLive) { seekTarget=null;clearTimeout(seekTimer);clearSeekPreview();if(manual)toast('Перемотка недоступна в прямом эфире'); return; }
         if (!nativePlayable) { seekTarget=null;clearTimeout(seekTimer);clearSeekPreview();toast('Дождитесь загрузки видео'); return; }
+        if (!duration || duration <= 0.1) return;
         if(manual)el('seek-bar').focus();
-        if(manual)sb.waiting=null;
+        if(manual){sb.waiting=null;sb.waitingFrom=null;}
         seeking = true; seekTarget = null; clearTimeout(seekTimer);
         if(manual && playerSettings.pauseAfterSeek){awaitSeekResume=true;if(!paused)command('pause');paused=true;syncPause();}
         if(manual)previewSeek(Math.max(0,Math.min(duration-0.1,target)));
@@ -177,11 +178,12 @@
             button.onclick=function(){el('query').value=value;host.hidden=true;++suggestSerial;el('search-form').onsubmit({preventDefault:function(){}});};
             host.appendChild(button);
         });
-        var clearBtn=document.createElement('button');clearBtn.type='button';clearBtn.textContent='Очистить локальную историю';
+        var clearBtn=document.createElement('button');clearBtn.type='button';clearBtn.textContent=root.I18n?I18n.text('Очистить локальную историю'):'Очистить локальную историю';
         clearBtn.onclick=function(){searchHistory=[];saveSearchHistory();host.textContent='';host.hidden=true;el('query').focus();};
         host.appendChild(clearBtn);host.hidden=false;
     }
-    function leaveSearchInput(){var available=el('search-suggestions');(!available.hidden && available.children.length?available.children[available.children.length-1]:el('search')).focus();}
+    function leaveSearchInput(){var available=el('search-suggestions');if(available.hidden && !el('query').value.replace(/^\s+|\s+$/g,'') && searchHistory.length)showSearchHistory();(!available.hidden && available.children.length?available.children[available.children.length-1]:el('search')).focus();}
+    el('query').addEventListener('focus',function(){if(!el('search-form').hidden && !el('query').value.replace(/^\s+|\s+$/g,'') && searchHistory.length && el('search-suggestions').hidden)showSearchHistory();});
     el('query').addEventListener('input',function(){var query=el('query').value.replace(/^\s+|\s+$/g,''),current=++suggestSerial;clearTimeout(suggestTimer);el('search-suggestions').hidden=true;
         if(!query){showSearchHistory();return;}
         if(/^[\w-]{11}$/.test(query) || /youtube\.com|youtu\.be/.test(query))return;
@@ -232,7 +234,7 @@
             if (k===10252 || k===19 || k===415) { if(k===19)paused=false;if(k===415)paused=true;togglePause(); }
             else if (k===37 || k===39 || k===412 || k===417) {
                 if (video && video.isLive) { toast('Перемотка недоступна в прямом эфире'); showHud(); return; }
-                if (seeking) return; seekTarget = Math.max(0,Math.min(duration-0.1,(seekTarget===null ? position : seekTarget)+(k===37 || k===412 ? -10 : 10)));
+                if (seeking || !duration || duration <= 0.1) return; seekTarget = Math.max(0,Math.min(duration-0.1,(seekTarget===null ? position : seekTarget)+(k===37 || k===412 ? -10 : 10)));
                 if (nativePlayable) previewSeek(seekTarget);
                 showHud(); clearTimeout(seekTimer); seekTimer = setTimeout(function () { seek(seekTarget,true); },650);
             } else showHud();

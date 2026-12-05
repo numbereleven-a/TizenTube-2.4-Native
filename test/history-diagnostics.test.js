@@ -110,6 +110,15 @@ test('history retains failed watchtime ranges with bounded retries and ignores s
         ['125.000','155.000']
     ]);
 
+    // A successful watchtime ping resets reportRetries so later transient errors can still retry.
+    const recovered=[];
+    h=setup((params,cb,n)=>{
+        if(n===2||n===3||n===5){cb('Network error');return;}
+        recovered.push([params.st,params.et]);cb(null);
+    });
+    for(let i=0;i<=190;i++)h.c.WatchHistory.tick(i,true);
+    assert.ok(recovered.some(r=>r[0]==='95.000'&&r[1]==='155.000'));
+
     let pendingCb=null;
     h=setup((params,cb,n)=>{if(n===2){pendingCb=cb;return;}cb(null);});
     for(let i=0;i<=40;i++)h.c.WatchHistory.tick(i,true);

@@ -167,6 +167,7 @@ bool WebmReader::read_header() {
     }
     segment_data_ = offset_;
     bool have_tracks = false;
+    std::vector<uint8_t> deferred_cues;
     for (;;) {
         if (!read_element_header(id, size, unknown)) {
             if (!have_tracks && error_.empty()) error_ = "eof before Tracks";
@@ -190,8 +191,15 @@ bool WebmReader::read_header() {
             if (id == kTracks) {
                 if (!parse_tracks(buf)) return false;
                 have_tracks = true;
+                if (!deferred_cues.empty()) {
+                    parse_cues(deferred_cues);
+                    deferred_cues.clear();
+                }
             }
-            if (id == kCues) parse_cues(buf);
+            if (id == kCues) {
+                if (have_tracks) parse_cues(buf);
+                else deferred_cues.swap(buf);
+            }
         } else if (!skip(size)) {
             error_ = "truncated element";
             return false;

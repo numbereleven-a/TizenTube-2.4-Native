@@ -20,7 +20,7 @@
     function profile(){
         var request=++profileSerial;el('profile-label').textContent=root.I18n?I18n.text(Auth.signedIn()?'Ваш аккаунт':'Аккаунт'):Auth.signedIn()?'Ваш аккаунт':'Аккаунт';
         if(!Auth.signedIn())return;
-        YouTube.account(function(error,value){if(request!==profileSerial || !Auth.signedIn())return;if(!error){if(Auth.profile)Auth.profile(value);el('profile-label').textContent=value.name||value.handle||'Ваш аккаунт';}});
+        YouTube.account(function(error,value){if(request!==profileSerial || !Auth.signedIn())return;if(!error){if(Auth.profile)Auth.profile(value);el('profile-label').textContent=value.name||value.handle||(root.I18n?I18n.text('Ваш аккаунт'):'Ваш аккаунт');}});
     }
     function thumbnails(){
         if(el('home').hidden)return;
@@ -37,7 +37,7 @@
     function reset(){serial++;busy=false;autoFailed=false;emptyRetry=false;continuation='';deferredItems=[];el('results').textContent='';el('more').hidden=true;el('feed-loading').hidden=true;el('empty-login').textContent='Аккаунт';}
     function pagedGrid(){return (active==='search'&&!!searchQuery)||(active!=='home'&&!!current().feed);}
     function closeCardMenu(){
-        clearTimeout(holdTimer);holdTimer=null;
+        clearTimeout(holdTimer);holdTimer=null;suppressClick=false;
         el('card-menu').hidden=true;
         var target=cardMenuCard;cardMenuCard=null;
         if(target&&document.documentElement.contains(target))focus(target);
@@ -78,7 +78,7 @@
         if(active!=='search'&&root.SearchKeyboard)SearchKeyboard.hide();
         el('search-filters').hidden=active!=='search'||!searchQuery;
         el('card-menu').hidden=true;cardMenuCard=null;
-        el('categories').hidden=active!=='home';el('results').hidden=active==='account'||active==='settings';el('empty').hidden=true;
+        el('categories').hidden=active!=='home'||(root.playerSettings&&playerSettings.recommendations===false);el('results').hidden=active==='account'||active==='settings';el('empty').hidden=true;
         el('my-channels').hidden=active!=='subscriptions'||!Auth.signedIn();
         el('section-title').textContent=current().title;
         sections.forEach(function(s,i){el('nav-'+s.id).className='nav-item'+(s.id===active?' active':'');if(s.id===active)selected=i;});
@@ -116,7 +116,7 @@
         if(active==='channel')YouTube.channel(section.feed,append?continuation:'',done);
         else if(active==='channels')YouTube.subscribedChannels(append?continuation:'',done);
         else if(active==='search' && searchQuery){if(YouTube.searchPage)YouTube.searchPage(searchQuery,append?continuation:'',done,searchFilter);else YouTube.search(searchQuery,function(error,items){done(error,{items:items||[],shelves:[]});});}
-        else if(section.query)YouTube.search(section.query,function(error,items){done(error,{items:items||[],shelves:[]});});
+        else if(section.query)YouTube.search(root.I18n?I18n.text(section.title):section.query,function(error,items){done(error,{items:items||[],shelves:[]});});
         else if(section.feed)YouTube.feed(section.feed,append?continuation:'',done);
     }
     function loadRow(row){
@@ -143,13 +143,17 @@
         el('account-status').textContent=signed?'Вход выполнен':'Войдите в свой аккаунт YouTube';
         if(signed)YouTube.account(function(error,profile){if(active!=='account'||request!==serial||!Auth.signedIn())return;if(!error&&Auth.profile)Auth.profile(profile);el('account-name').textContent=error?'Ваш аккаунт YouTube':profile.name;el('account-handle').textContent=error?'':profile.handle;});
     }
+    function syncHomeChips(chosenIndex){
+        var buttons=el('categories').children;
+        for(var i=0;i<buttons.length;i++)buttons[i].className='chip'+(i===chosenIndex?' chosen':'');
+    }
     function syncSearchFilterChips(){
         var chips=el('search-filters').children;
         for(var i=0;i<chips.length;i++)chips[i].className='chip'+(searchFilters[i]&&searchFilters[i].params===searchFilter?' chosen':'');
     }
     function select(id,keepFocus,force){
         if(!force && id===active && el('results').children.length && id!=='account' && id!=='settings' && id!=='search'){rail(false);focus(el('results').querySelector('.card'));return;}
-        if(id!==active && active==='account'){Auth.cancel();clearLogin();}searchQuery='';searchFilter='';syncSearchFilterChips();active=id;reset();panels();
+        if(id!==active && active==='account'){Auth.cancel();clearLogin();}searchQuery='';searchFilter='';syncSearchFilterChips();if(id==='home')syncHomeChips(0);active=id;reset();panels();
         if(!keepFocus)rail(false);
         if(id==='account')account();else if(id==='settings')status('Параметры воспроизведения');else if(id==='search')status('Что хотите посмотреть?');else load(false);
         if(id==='settings' && root.SettingsUI)SettingsUI.open();
@@ -184,23 +188,23 @@
     el('top-search').onclick=function(){select('search');};el('top-account').onclick=function(){select('account');};
     el('content').onscroll=function(){clearTimeout(thumbTimer);thumbTimer=setTimeout(thumbnails,80);};
     ['Все','Музыка','Видеоигры','Новости','Наука и технологии','Документальные фильмы'].forEach(function(title,index){var b=document.createElement('button');b.textContent=title;b.type='button';b.className='chip'+(!index?' chosen':'');
-        b.onclick=function(){if(!index){select('home',false,true);}else{reset();var request=serial,query=root.I18n?I18n.text(title):title;busy=true;status('Загрузка…');YouTube.search(query,function(error,items){if(request!==serial)return;busy=false;status(error||'');if(!error)render(items,false);});}var buttons=el('categories').children;for(var i=0;i<buttons.length;i++)buttons[i].className='chip';b.className='chip chosen';};el('categories').appendChild(b);});
+        b.onclick=function(){if(!index){select('home',false,true);}else{reset();var request=serial,query=root.I18n?I18n.text(title):title;busy=true;status('Загрузка…');YouTube.search(query,function(error,items){if(request!==serial)return;busy=false;status(error||'');if(!error)render(items,false);});}syncHomeChips(index);};el('categories').appendChild(b);});
     searchFilters.forEach(function(filter,index){var b=document.createElement('button');b.textContent=filter.label;b.type='button';b.className='chip'+(!index?' chosen':'');
         b.onclick=function(){searchFilter=filter.params;syncSearchFilterChips();if(!searchQuery)return;reset();panels();load(false);};el('search-filters').appendChild(b);});
-    if(typeof document.addEventListener==='function')document.addEventListener('keyup',function(e){if(e.keyCode===13&&holdTimer){clearTimeout(holdTimer);holdTimer=null;}});
+    if(typeof document.addEventListener==='function')document.addEventListener('keyup',function(e){if(e.keyCode===13){if(holdTimer){clearTimeout(holdTimer);holdTimer=null;}if(suppressClick)setTimeout(function(){suppressClick=false;},0);}});
     Auth.onchange=function(){clearLogin();profile();el('top-account').className=Auth.signedIn()?'signed':'';if(el('home').hidden)return;if(active==='account')account();else select('home',true);};
     root.Shell={
         ready:function(){ready=true;profile();el('top-account').className=Auth.signedIn()?'signed':'';select(active,true);rail(true);},
         select:select,
-        channel:function(id,title){if(active!=='channel')channelBack={id:active,query:searchQuery};channelSection={id:'channel',title:title||'Канал',feed:id};active='channel';reset();panels();rail(false);load(false);},
+        channel:function(id,title){if(active!=='channel')channelBack={id:active,query:searchQuery,filter:searchFilter};channelSection={id:'channel',title:title||'Канал',feed:id};active='channel';reset();panels();rail(false);load(false);},
         searchGeneration:function(){return active==='search'?serial:null;},
         addAccount:function(){select('account');startLogin();},
-        search:function(query){active='search';searchQuery=query;searchFilter='';syncSearchFilterChips();reset();panels();rail(false);load(false);},
+        search:function(query,filter){active='search';searchQuery=query;searchFilter=filter||'';syncSearchFilterChips();reset();panels();rail(false);load(false);},
         searching:function(){searchQuery='';searchFilter='';syncSearchFilterChips();active='search';reset();panels();},
         results:function(items){render(items,false);focus(el('results').querySelector('button'));},
         remember:function(){lastFocus=document.activeElement;var images=el('results').querySelectorAll('img');for(var i=0;i<images.length;i++)images[i].removeAttribute('src');},
         restore:function(){if(lastFocus && document.documentElement.contains(lastFocus))focus(lastFocus);else rail(true);},
-        back:function(){if(!el('card-menu').hidden){closeCardMenu();return true;}if(active==='channel'){var previous=channelBack;channelBack=null;if(previous&&previous.query)root.Shell.search(previous.query);else select(previous?previous.id:'home');return true;}if(active==='channels'){select('subscriptions');focus(el('my-channels'));return true;}if(!railFocus){if(active==='account'){Auth.cancel();clearLogin();account();}rail(true);return true;}return false;},
+        back:function(){if(!el('card-menu').hidden){closeCardMenu();return true;}if(active==='channel'){var previous=channelBack;channelBack=null;if(previous&&previous.query)root.Shell.search(previous.query,previous.filter);else select(previous?previous.id:'home');return true;}if(active==='channels'){select('subscriptions');focus(el('my-channels'));return true;}if(!railFocus){if(active==='account'){Auth.cancel();clearLogin();account();}rail(true);return true;}return false;},
         key:function(e){
             var key=e.keyCode,target=document.activeElement,index,next,items,row;
             if(!el('card-menu').hidden){

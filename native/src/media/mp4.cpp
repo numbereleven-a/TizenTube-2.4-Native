@@ -143,7 +143,10 @@ bool Fmp4Reader::read_header() {
     uint64_t payload;
     if (!read_box_header(type, payload)) return error_.empty();  // header-only file
     uint64_t payload_start = offset_;
-    if (!read_exact(buf, payload)) return true;
+    if (!read_exact(buf, payload)) {
+        if (error_.empty()) error_ = "truncated box";
+        return false;
+    }
     if (type == fourcc("sidx")) {
         parse_sidx(buf, offset_);
     } else {
@@ -172,9 +175,11 @@ void Fmp4Reader::parse_sidx(const std::vector<uint8_t>& sidx, uint64_t sidx_end)
         uint32_t size = c.u32() & 0x7fffffff;
         uint32_t duration = c.u32();
         c.skip(4);  // SAP info
-        int64_t start_ticks = static_cast<int64_t>(time) - track_.media_time * static_cast<int64_t>(timescale) /
-                                                                static_cast<int64_t>(track_.timescale);
-        uint64_t dts = time * track_.timescale / timescale;
+        int64_t shift = timescale == track_.timescale
+                            ? track_.media_time
+                            : track_.media_time * static_cast<int64_t>(timescale) / static_cast<int64_t>(track_.timescale);
+        int64_t start_ticks = static_cast<int64_t>(time) - shift;
+        uint64_t dts = timescale == track_.timescale ? time : time * track_.timescale / timescale;
         segments_.push_back({offset, std::max<int64_t>(start_ticks, 0) * 1000 / timescale, dts});
         offset += size;
         time += duration;
@@ -200,7 +205,7 @@ bool Fmp4Reader::parse_moov(const std::vector<uint8_t>& moov) {
                         uint8_t version = e.u8();
                         e.skip(3);
                         uint32_t count = e.u32();
-                        for (uint32_t i = 0; i < count; ++i) {
+                        for (uint32_t i = 0; i < count && e.has(version == 1 ? 20 : 12); ++i) {
                             int64_t media_time;
                             if (version == 1) {
                                 e.skip(8);
@@ -370,7 +375,8 @@ bool Fmp4Reader::read_fragment(std::deque<Sample>& out) {
             for (const Run& run : runs_) {
                 uint64_t at = run.data_start;
                 for (size_t i = 0; i < run.sizes.size(); ++i) {
-                    if (at < payload_start || at + run.sizes[i] > payload_start + buf.size()) {
+                    if (at < payload_start || at - payload_start > buf.size() ||
+                        run.sizes[i] > buf.size() - (at - payload_start)) {
                         error_ = "sample outside mdat";
                         return false;
                     }

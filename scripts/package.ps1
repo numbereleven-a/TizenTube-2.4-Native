@@ -1,11 +1,13 @@
 param(
-    [Parameter(Mandatory=$true)][string]$TizenCli,
-    [Parameter(Mandatory=$true)][string]$CertificateProfile,
+    [string]$TizenCli,
+    [string]$CertificateProfile,
     [string]$Observer
 )
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
+if(-not (Test-Path -LiteralPath (Join-Path $root 'app/player.nexe')) -or -not (Test-Path -LiteralPath (Join-Path $root 'app/player.nmf'))){throw 'Build the native module before packaging.'}
 if(-not (Test-Path -LiteralPath (Join-Path $root 'app/decipher-worker.js'))){throw 'Build the decipher worker before packaging.'}
+if($Observer -and (-not $TizenCli -or -not $CertificateProfile)){throw 'Observer packages require -TizenCli and -CertificateProfile.'}
 [xml]$manifest=[IO.File]::ReadAllText((Join-Path $root 'app/config.xml'))
 $version=$manifest.widget.version
 $destination=Join-Path $root ('artifacts/'+$version)
@@ -37,6 +39,10 @@ if(-not $Observer){
         $html=$html.Replace(('<script src="'+$experimental+'"></script>'),'')
         Remove-Item -LiteralPath (Join-Path $stage $experimental)
     }
+    foreach($unused in @('hls.LICENSE','promise-polyfill.LICENSE','icon.png','icons/tizentube-legacy.png','icons/omegatube.png','icons/play.png','icons/pause.png','icons/quality.png','icons/skip_segment.png','icons/speed.png','icons/stats.png')){
+        $unusedPath=Join-Path $stage $unused
+        if(Test-Path -LiteralPath $unusedPath){ Remove-Item -LiteralPath $unusedPath }
+    }
     [IO.File]::WriteAllText($htmlPath,$html)
     # Keep the distributable independent of a particular TV's certificate.
     Add-Type -AssemblyName System.IO.Compression
@@ -59,8 +65,10 @@ if(-not $Observer){
         if(Test-Path -LiteralPath $unsignedWgt){ Remove-Item -LiteralPath $unsignedWgt }
     }
 }
-& $TizenCli package -t wgt -s $CertificateProfile -o $destination -- $stage
-if($LASTEXITCODE){throw 'Packaging failed'}
-$built=@(Get-ChildItem -LiteralPath $destination -Filter '*.wgt' -File)
-if($built.Count-ne 1){throw 'Expected one package'}
-Move-Item -LiteralPath $built[0].FullName -Destination (Join-Path $destination ('TizenTube-2.4-Native-'+$version+'.wgt'))
+if($TizenCli -and $CertificateProfile){
+    & $TizenCli package -t wgt -s $CertificateProfile -o $destination -- $stage
+    if($LASTEXITCODE){throw 'Packaging failed'}
+    $built=@(Get-ChildItem -LiteralPath $destination -Filter '*.wgt' -File)
+    if($built.Count-ne 1){throw 'Expected one package'}
+    Move-Item -LiteralPath $built[0].FullName -Destination (Join-Path $destination ('TizenTube-2.4-Native-'+$version+'.wgt'))
+}

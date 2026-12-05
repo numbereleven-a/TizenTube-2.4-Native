@@ -33,4 +33,17 @@ test('English labels and messages translate while stream numbers remain unchange
     assert.equal(c.I18n.text('Размер субтитров · Крупный'),'Caption size · Large');
     assert.equal(c.I18n.text('Перевести субтитры: Русский'),'Translate captions: Russian');
     assert.equal(c.I18n.text('Повтор видео: вкл.'),'Loop video: on');
+    // Excluded nodes and data-no-i18n elements must not be translated by MutationObserver.
+    let observerCb;
+    const mkText=v=>({nodeType:3,nodeValue:v,parentNode:null,nextSibling:null});
+    const mkEl=(id,attrs,child)=>{const e={nodeType:1,tagName:'DIV',id:id||'',firstChild:child||null,nextSibling:null,parentNode:null,getAttribute:k=>attrs&&attrs[k]||null,setAttribute(){}};if(child)child.parentNode=e;return e;};
+    const protectedText=mkText('Новости'),normalText=mkText('Новости'),timeText=mkText('1:00');
+    const protectedEl=mkEl('',{'data-no-i18n':'1'},protectedText),normalEl=mkEl('',{},normalText),timeEl=mkEl('time',{},timeText);
+    const body={nodeType:1,tagName:'BODY',id:'',firstChild:protectedEl,getAttribute:()=>null,setAttribute(){}};
+    protectedEl.parentNode=normalEl.parentNode=timeEl.parentNode=body;protectedEl.nextSibling=normalEl;normalEl.nextSibling=timeEl;
+    const c2={localStorage:{getItem:()=>JSON.stringify({language:'en'})},document:{documentElement:{},body,getElementById:()=>null},MutationObserver:function(cb){observerCb=cb;this.observe=()=>{};}};
+    vm.createContext(c2);vm.runInContext(fs.readFileSync('app/i18n.js','utf8'),c2);
+    assert.equal(protectedText.nodeValue,'Новости');assert.equal(normalText.nodeValue,'News');assert.equal(timeText.nodeValue,'1:00');
+    protectedText.nodeValue='Видеоигры';observerCb([{type:'characterData',target:protectedText}]);
+    assert.equal(protectedText.nodeValue,'Видеоигры');
 });

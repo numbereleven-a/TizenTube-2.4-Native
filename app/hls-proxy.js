@@ -1,6 +1,6 @@
 (function(root){
     'use strict';
-    var native,serial=0,port=0,secret='',paths={},reverse={},order=[],readyCallback=null,userAgent='';
+    var native,serial=0,session=0,port=0,secret='',paths={},reverse={},order=[],readyCallback=null,userAgent='';
     function resolve(base,value){
         var origin=/^(https:\/\/[^/]+)\//.exec(base),url;
         if(!origin)return '';
@@ -32,19 +32,19 @@
         });return out.join('\n');
     }
     function encode(value){var s=unescape(encodeURIComponent(value)),b=new Uint8Array(s.length);for(var i=0;i<s.length;i++)b[i]=s.charCodeAt(i);return b.buffer;}
-    function decode(buffer){var b=new Uint8Array(buffer),parts=[];for(var i=0;i<b.length;i+=8192)parts.push(String.fromCharCode.apply(null,b.subarray(i,i+8192)));return parts.join('');}
+    function decode(buffer){var b=new Uint8Array(buffer),parts=[];for(var i=0;i<b.length;i+=8192)parts.push(String.fromCharCode.apply(null,b.subarray(i,i+8192)));var raw=parts.join('');try{return decodeURIComponent(escape(raw));}catch(e){return raw;}}
     function fetch(url,remaining,cb){NativeNet.request(url,{headers:{'User-Agent':userAgent},binary:true},function(error,body,status,headers){
         if(status>=300 && status<400 && remaining){var match=/(?:^|\r\n)location:\s*([^\r\n]+)/i.exec(headers||''),target=match&&resolve(url,match[1]);if(target){fetch(target,remaining-1,cb);return;}}
         cb(error,body,status,url,headers);
     });}
     root.HlsProxy={
         start:function(element,url,ua,cb){this.stop();native=element;userAgent=ua;readyCallback={url:url,cb:cb};native.postMessage({type:'hls-start'});},
-        stop:function(){if(native)native.postMessage({type:'hls-stop'});native=null;readyCallback=null;port=0;secret='';paths={};reverse={};order=[];},
+        stop:function(){session++;if(native)native.postMessage({type:'hls-stop'});native=null;readyCallback=null;port=0;secret='';paths={};reverse={};order=[];},
         receive:function(m){
             if(m.type==='hls-ready'){if(!readyCallback)return true;var job=readyCallback;readyCallback=null;if(m.code!==0||!m.port||!m.secret){job.cb('Локальный HLS недоступен');return true;}port=m.port;secret=m.secret;var url=resolve(job.url,job.url);job.cb(url?null:'Неизвестный источник HLS',url?local(url,'master-playlist'):'');return true;}
             if(m.type!=='hls-request')return false;
-            var active=native,entry=paths[m.path],url=entry&&entry.url,id=m.id;if(!active)return true;if(!url){active.postMessage({type:'hls-response',id:id,status:502,playlist:false,body:new ArrayBuffer(0)});return true;}
-            fetch(url,5,function(error,body,status,finalUrl,headers){if(native!==active)return;var isPlaylist=false;
+            var active=native,currentSession=session,entry=paths[m.path],url=entry&&entry.url,id=m.id;if(!active)return true;if(!url){active.postMessage({type:'hls-response',id:id,status:502,playlist:false,contentType:'',body:new ArrayBuffer(0)});return true;}
+            fetch(url,5,function(error,body,status,finalUrl,headers){if(native!==active||session!==currentSession)return;var isPlaylist=false;
                 if(!error && body){var bytes=new Uint8Array(body);isPlaylist=bytes.length>=7 && decode(body.slice(0,7))==='#EXTM3U';if(isPlaylist){try{body=encode(playlist(decode(body),finalUrl,entry.kind));}catch(e){error='invalid playlist';}}}
                 var contentType=/(?:^|\r\n)content-type:\s*([^;\r\n ]+)/i.exec(headers||'');contentType=contentType?contentType[1].toLowerCase():'';
                 if(entry.kind==='audio')contentType='audio/aac';

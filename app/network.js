@@ -39,13 +39,15 @@
         attach: function (element) { module = element; },
         request: function (url, options, callback) {
             options = options || {};
-            var a = document.createElement('a'), id = next++, headers = '', name, timer, optHeaders = options.headers || {};
+            if (!module) { callback('Нативный модуль недоступен'); return; }
+            var a = document.createElement('a'), id = next++, headers = '', name, timer, bodyBuf, optHeaders = options.headers || {};
             a.href = url;
             if (a.protocol !== 'https:') { callback('Нужен HTTPS'); return; }
+            try { bodyBuf = bytes(options.body || ''); } catch (e) { callback('Неверная кодировка ответа'); return; }
             for (name in optHeaders) if (optHeaders.hasOwnProperty(name)) headers += name + ': ' + optHeaders[name] + '\r\n';
             timer = timeout(id);
             var request = {type:'request', id:id, host:a.hostname, port:443, path:(a.pathname.charAt(0) === '/' ? '' : '/') + a.pathname + a.search,
-                method:options.method || 'GET', headers:headers, mode:root.playerSettings.tls, body:bytes(options.body || '')};
+                method:options.method || 'GET', headers:headers, mode:root.playerSettings.tls, body:bodyBuf};
             if(options.freshConnection)request.freshConnection=true;
             pending[id] = {callback:callback, chunks:[], size:0, status:0, headers:'',binary:!!options.binary,timer:timer,request:request,retried:0,phase:a.pathname.indexOf('/api/stats/playback')===0?'playback':a.pathname.indexOf('/api/stats/watchtime')===0?'watchtime':'api'};
             pending[id].endpoint=(/\/youtubei\/v1\/(player|search|browse|next)(?:\/|$)/.exec(a.pathname)||[])[1]||(a.hostname==='suggestqueries.google.com'?'suggest':a.hostname==='www.youtube.com'&&a.pathname==='/'?'bootstrap':a.pathname.indexOf('/s/player/')===0?'script':pending[id].phase);

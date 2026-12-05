@@ -68,4 +68,12 @@ test('search filters forward params and card menu supports channel jump and Watc
     s.nodes['card-menu'].children.find(b=>b.textContent==='Убрать из «Смотреть позже»').onclick();
     assert.deepEqual(wlCalls[1],{id:'synthetic20',remove:true});
     assert.equal(s.nodes.results.children.length,0);
+    // Returning from a channel opened from filtered search restores the filter; closing card menu does not swallow next click.
+    s.c.YouTube.channel=(id,token,cb)=>{};
+    s.c.Shell.search('cats','EgIQAg==');
+    const chSearch=searchCalls.shift();assert.equal(chSearch.params,'EgIQAg==');
+    chSearch.cb(null,{items:[{id:'synthetic30',title:'Cat Video',channel:'Cat Ch',channelId:'UC'+'d'.repeat(22),duration:'3:00'}],continuation:''});
+    s.c.Shell.channel('UC'+'d'.repeat(22),'Cat Ch');
+    assert.equal(s.c.Shell.back(),true);
+    assert.equal(searchCalls.shift().params,'EgIQAg==');
 });

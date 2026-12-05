@@ -1,7 +1,7 @@
 (function (root) {
     'use strict';
     function SponsorBlock(seek) { this.seek = seek; this.reset(); }
-    SponsorBlock.prototype.reset = function () { this.segments = []; this.waiting = null; this.enabled = true; };
+    SponsorBlock.prototype.reset = function () { this.segments = []; this.waiting = null; this.waitingFrom = null; this.enabled = true; };
     SponsorBlock.prototype.load = function (id, generation, current, cb) {
         var self = this, categories = this.categories || ['sponsor','selfpromo','interaction'];
         if(!categories.length){self.segments=[];cb(null,0);return;}
@@ -28,15 +28,24 @@
         });
     };
     SponsorBlock.prototype.tick = function (position, duration, seeking) {
-        if (!this.enabled || seeking) return;
+        if (!this.enabled || seeking || !duration || duration <= 0.1) return;
         if (this.waiting !== null) {
-            if (position < this.waiting - 0.75) return;
-            this.waiting = null;
+            if (this.waitingFrom !== null && position < this.waitingFrom - 1) {
+                this.waiting = null; this.waitingFrom = null;
+            } else if (position < this.waiting - 0.75) {
+                return;
+            } else {
+                this.waiting = null; this.waitingFrom = null;
+            }
         }
         for (var i = 0; i < this.segments.length; i++) {
             var s = this.segments[i];
             if (position >= s.start && position < s.end - 0.15) {
-                this.waiting = Math.min(s.end, duration - 0.1); this.seek(this.waiting); return;
+                var target = Math.min(s.end, duration - 0.1);
+                if (target > position + 0.15) {
+                    this.waitingFrom = position; this.waiting = target; this.seek(this.waiting);
+                }
+                return;
             }
         }
     };

@@ -15,11 +15,12 @@
         YouTube.watchLater(info.id,remove,function(error){if(request!==serial)return;pending=false;
             hooks.toast(error||(remove?'Удалено из «Смотреть позже»':'Добавлено в «Смотреть позже»'));
         });}
+    function formatChapterTime(seconds){seconds=Math.max(0,Math.floor(seconds));return (seconds>=3600?Math.floor(seconds/3600)+':':'')+(seconds>=3600&&Math.floor(seconds/60)%60<10?'0':'')+Math.floor(seconds/60)%60+':'+('0'+seconds%60).slice(-2);}
     function captions(index,tlang){
         chosen=index;chosenKey=index<0?'':index+':'+(tlang||'');cues=[];el('captions').textContent='';var request=++captionSerial;
         if(index<0){hooks.toast('Субтитры выключены');return;}
         hooks.toast('Загрузка субтитров…');
-        var url=info.captions[index].baseUrl.replace(/([?&])(fmt|tlang)=[^&]*&?/g,'$1').replace(/[?&]$/,'');
+        var url=info.captions[index].baseUrl.replace(/([?&])(fmt|tlang)=[^&]*/g,'$1').replace(/([?&])&+/g,'$1').replace(/[?&]$/,'');
         url+=(url.indexOf('?')<0?'?':'&')+'fmt=json3'+(tlang?'&tlang='+encodeURIComponent(tlang):'');
         NativeNet.request(url,{headers:{}},function(error,body){
             if(request!==captionSerial)return;
@@ -39,23 +40,25 @@
         }
         if(category==='chapters'){
             if(!chapters.length)button(chaptersState==='loading'?'Загрузка…':'У ролика нет доступных глав',function(){show('jump');});
-            chapters.forEach(function(chapter){var seconds=Math.floor(chapter.time),label=Math.floor(seconds/60)+':'+('0'+seconds%60).slice(-2);button(label+' · '+chapter.title,function(){close();hooks.chapter(chapter.time);});});
+            chapters.forEach(function(chapter){var b=button(formatChapterTime(chapter.time)+' · '+chapter.title,function(){close();hooks.chapter(chapter.time);});b.setAttribute('data-no-i18n','1');});
         }
         if(category==='related'){
             if(!metaInfo.related.length)button(chaptersState==='loading'?'Загрузка…':'Похожие видео недоступны',close);
             metaInfo.related.forEach(function(item){
                 var label=item.title+(item.channel?' · '+item.channel:'')+(item.duration?' · '+item.duration:'');
-                button(label,function(){close();if(hooks.openVideo)hooks.openVideo(item);});
+                var b=button(label,function(){close();if(hooks.openVideo)hooks.openVideo(item);});b.setAttribute('data-no-i18n','1');
             });
         }
         if(category==='description'){
             var stats=document.createElement('p'),body=document.createElement('p'),parts=[];
             stats.className='play-desc-stats';body.className='play-desc-body';
+            stats.setAttribute('data-no-i18n','1');
             if(info.author)parts.push(info.author);
             if(metaInfo.views)parts.push(metaInfo.views);
             if(metaInfo.likes)parts.push('👍 '+metaInfo.likes);
             if(info.date||info.relativeDate)parts.push(info.date||info.relativeDate);
             stats.textContent=parts.join(' · ');
+            if(metaInfo.description)body.setAttribute('data-no-i18n','1');
             body.textContent=metaInfo.description||(chaptersState==='loading'?'Загрузка…':'Описание отсутствует');
             host.appendChild(stats);host.appendChild(body);
         }
@@ -90,12 +93,12 @@
             button('Описание видео',function(){show('description');});
             button('Похожие видео',function(){show('related');});
             button((liked==='dislike'?'✓ ':'')+'Дизлайк',function(){interact(liked==='dislike'?'removelike':'dislike');close();});
-            button('Убрать оценку',function(){interact('removelike');});
+            button('Убрать оценку',function(){interact('removelike');close();});
             if(YouTube.watchLater){
                 button('Добавить в «Смотреть позже»',function(){watchLater(false);close();});
                 button('Убрать из «Смотреть позже»',function(){watchLater(true);close();});
             }
-            button('Отписаться от канала',function(){interact('unsubscribe');});
+            button('Отписаться от канала',function(){interact('unsubscribe');close();});
         }
         host.firstChild.focus();
     }
@@ -104,7 +107,7 @@
             var request=serial,revision=likeRevision;
             YouTube.rating(value.id,function(error,state){if(request!==serial||revision!==likeRevision||error)return;liked=state;renderLike();});
             chapters=[];chaptersState='loading';
-            if(YouTube.chapters)YouTube.chapters(value.id,function(error,items,meta){if(info!==value)return;chapters=items||[];chaptersState=error?'error':'ready';if(!error&&meta){metaInfo={views:meta.views||'',likes:meta.likes||'',description:meta.description||'',related:meta.related||[]};if(hooks.meta)hooks.meta(meta);}});
+            if(YouTube.chapters)YouTube.chapters(value.id,function(error,items,meta){if(request!==serial)return;chapters=items||[];chaptersState=error?'error':'ready';if(!error&&meta){metaInfo={views:meta.views||'',likes:meta.likes||'',description:meta.description||'',related:meta.related||[]};if(hooks.meta)hooks.meta(meta);}});
             el('play-pause').onclick=function(){hooks.pause();};
             el('play-quality').onclick=function(){show('quality');};
             var audioTracks=YouTube.audioTracks?YouTube.audioTracks(value):[];
@@ -120,7 +123,7 @@
             el('play-more').onclick=function(){show('more');};
         },
         dismiss:function(){el('play-options').hidden=true;},
-        stop:function(){serial++;captionSerial++;cues=[];el('play-options').hidden=true;el('captions').textContent='';el('seek-preview').hidden=true;},
+        stop:function(){serial++;captionSerial++;info=null;cues=[];el('play-options').hidden=true;el('captions').textContent='';el('seek-preview').hidden=true;},
         tick:function(position){var lines=[];for(var i=0;i<cues.length;i++)if(position>=cues[i].start && position<cues[i].end)lines.push(cues[i].text);var text=lines.join('\n');if(el('captions').textContent!==text)el('captions').textContent=text;},
         key:function(k){if(k===10252||k===19||k===415)return false;
             if(el('play-options').hidden){

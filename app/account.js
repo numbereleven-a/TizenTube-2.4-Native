@@ -35,8 +35,9 @@
     }
     function notify() { if (Auth.onchange) Auth.onchange(Auth.signedIn()); }
     function remember(data, client, added) {
-        access = data.access_token; expires = Date.now()+Math.max(0,Number(data.expires_in)-60)*1000;
+        access = data.access_token; expires = Date.now()+Math.max(0,Number(data.expires_in||3600)-60)*1000;
         if (data.refresh_token) saved = {refresh:data.refresh_token,id:client.id,secret:client.secret};
+        else if (added) saved = null;
         if(added){activeKey='account-'+Date.now()+'-'+Math.random().toString(36).slice(2,8);accounts.push({key:activeKey,session:saved,name:'',handle:''});}
         accounts.forEach(function(a){if(a.key===activeKey)a.session=saved;});
         if (saved) {
@@ -76,7 +77,7 @@
         profile:function(value){accounts.forEach(function(a){if(a.key===activeKey){a.name=value.name||'';a.handle=value.handle||'';}});try{persistAccounts();}catch(e){}},
         select:function(key){var account=accounts.filter(function(a){return a.key===key;})[0];if(!account)return false;
             changeSession();activeKey=key;saved=account.session;
-            try{localStorage.setItem('omega-account',JSON.stringify(saved));persistAccounts();}catch(e){}
+            try{if(!writeStorage('omega-account',JSON.stringify(saved)))throw Error('quota');persistAccounts();}catch(e){}
             notify();return true;
         },
         signOut:function () {

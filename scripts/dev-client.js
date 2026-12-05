@@ -15,7 +15,7 @@
     HlsProxy.receive=function(m){if(m.type==='hls-ready')post({type:'hls-activity',stage:'ready',code:m.code,port:!!m.port});if(m.type==='hls-request')post({type:'hls-activity',stage:'request',count:++proxyCount});return proxyReceive.call(HlsProxy,m);};
     var probeSerial=0,likedPreview='',historyTestIds=[];
     function faultProbe(m){
-        var element=document.getElementById('native'),started=Date.now(),lastTick=started,maxGap=0,loaded=false,armed=m.phase==='startup',arming=false,done=false,errorState='',errorCode=0,aborted={},count=0,remaining=null;
+        var element=document.getElementById('native'),started=Date.now(),lastTick=started,maxGap=0,loaded=false,playerSession=null,armed=m.phase==='startup',arming=false,done=false,errorState='',errorCode=0,aborted={},count=0,remaining=null;
         function finish(reason){if(done)return;done=true;clearInterval(timer);document.removeEventListener('message',sample,true);post({type:'fault-probe',run:m.run,phase:m.phase,reason:reason,errorState:errorState,code:errorCode,aborted:count,remaining:remaining,home:!document.getElementById('home').hidden,maxGapMs:maxGap,elapsedMs:Date.now()-started});}
         function sample(e){var p=e.data;if(!p)return;
             if(p.type==='diagnostics'){
@@ -23,7 +23,7 @@
                 if(armed&&!errorState)requests.forEach(function(r){if(!aborted[r.id]){aborted[r.id]=true;count++;element.postMessage({type:'abort',id:r.id});}});
             }
             if(p.type!=='player')return;
-            if(p.state==='loading'){if(playerSession!==p.session){playerSession=p.session;fault=0;readyAt=0;first=null;seekAt=0;seekPosition=null;}loaded=true;}if(!loaded||p.session!==playerSession)return;
+            if(p.state==='loading'){if(playerSession!==p.session){playerSession=p.session;}loaded=true;}if(!loaded||p.session!==playerSession)return;
             if(!armed&&!arming&&p.ready&&p.state==='playing'){arming=true;setTimeout(function(){if(!done&&!errorState)armed=true;},2000);}
             if(!errorState&&p.state.indexOf('error')>=0){errorState=p.state;errorCode=p.code;setTimeout(function(){element.postMessage({type:'inspect'});setTimeout(function(){finish('error-observed');},500);},500);}
         }
