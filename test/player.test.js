@@ -98,33 +98,63 @@ test('network retries a safe pre-request failure once and completes the API resp
     c.NativeNet.receive({id:6,type:'error',retryable:false,error:'TCP read: -2'});
     assert.equal(results.length,4);assert.match(results[3][0],/TCP read: -2/);
     c.NativeNet.request('https://www.youtube.com/youtubei/v1/player',{method:'POST',body:'{}'},(...args)=>results.push(args));
-    for (const id of [7,8,9]) {
+    for (const [id, delay] of [[7,300],[8,900],[9,1500],[10,2500]]) {
         c.NativeNet.receive({id,type:'error',retryable:true,error:'TCP read: -2',stage:'tls',sent:0});
-        if(id<9)timers.filter(t=>t.ms===(id===7?300:900)).at(-1).cb();
+        timers.filter(t=>t.ms===delay).at(-1).cb();
     }
-    assert.equal(sent.at(-1).id,9);assert.equal(results.length,5);assert.match(results[4][0],/TCP read: -2/);
+    c.NativeNet.receive({id:11,type:'error',retryable:true,error:'TCP read: -2',stage:'tls',sent:0});
+    assert.equal(sent.at(-1).id,11);assert.equal(results.length,5);assert.match(results[4][0],/TCP read: -2/);
     c.NativeNet.request('https://www.youtube.com/youtubei/v1/search',{method:'POST',body:'{"query":"synthetic"}'},(...args)=>results.push(args));
-    for (const [id, delay] of [[10,300],[11,900],[12,1500],[13,2500]]) {
+    for (const [id, delay] of [[12,300],[13,900],[14,1500],[15,2500]]) {
         c.NativeNet.receive({id,type:'error',retryable:true,error:'TCP read: -2',stage:'tls',sent:0});
         timers.filter(t=>t.ms===delay).at(-1).cb();
         assert.equal(sent.at(-1).id,id+1);
         assert.equal(sent.at(-1).freshConnection,true);
     }
-    c.NativeNet.receive({id:14,type:'headers',status:200});
-    c.NativeNet.receive({id:14,type:'data',body:new TextEncoder().encode('{"results":[]}').buffer});
-    c.NativeNet.receive({id:14,type:'done'});
+    c.NativeNet.receive({id:16,type:'headers',status:200});
+    c.NativeNet.receive({id:16,type:'data',body:new TextEncoder().encode('{"results":[]}').buffer});
+    c.NativeNet.receive({id:16,type:'done'});
     assert.equal(results.length,6);assert.equal(results[5][1],'{"results":[]}');
     c.NativeNet.request('https://www.youtube.com/',{headers:{}},(...args)=>results.push(args));
-    for (const [id, delay] of [[15,300],[16,900],[17,1500],[18,2500]]) {
+    for (const [id, delay] of [[17,300],[18,900],[19,1500],[20,2500]]) {
         c.NativeNet.receive({id,type:'error',retryable:true,error:'TCP read: -2',stage:'tls',sent:0});
         timers.filter(t=>t.ms===delay).at(-1).cb();
         assert.equal(sent.at(-1).id,id+1);
         assert.equal(sent.at(-1).freshConnection,true);
     }
-    c.NativeNet.receive({id:19,type:'headers',status:200});
-    c.NativeNet.receive({id:19,type:'data',body:new TextEncoder().encode('"VISITOR_DATA":"v"').buffer});
-    c.NativeNet.receive({id:19,type:'done'});
+    c.NativeNet.receive({id:21,type:'headers',status:200});
+    c.NativeNet.receive({id:21,type:'data',body:new TextEncoder().encode('"VISITOR_DATA":"v"').buffer});
+    c.NativeNet.receive({id:21,type:'done'});
     assert.equal(results.length,7);assert.equal(results[6][0],null);
+    c.NativeNet.request('https://www.youtube.com/youtubei/v1/browse?prettyPrint=false',{method:'POST',body:'{"browseId":"FEsubscriptions"}'},(...args)=>results.push(args));
+    for (const [id, delay] of [[22,300],[23,900],[24,1500],[25,2500]]) {
+        c.NativeNet.receive({id,type:'error',retryable:true,error:'TCP read: -2',stage:'tls',sent:0});
+        timers.filter(t=>t.ms===delay).at(-1).cb();
+        assert.equal(sent.at(-1).id,id+1);
+    }
+    c.NativeNet.receive({id:26,type:'headers',status:200});
+    c.NativeNet.receive({id:26,type:'data',body:new TextEncoder().encode('{}').buffer});
+    c.NativeNet.receive({id:26,type:'done'});
+    assert.equal(results.length,8);assert.equal(results[7][0],null);
+    c.NativeNet.request('https://www.youtube.com/youtubei/v1/browse/edit_playlist?prettyPrint=false',{method:'POST',body:'{}'},(...args)=>results.push(args));
+    c.NativeNet.receive({id:27,type:'error',retryable:true,error:'TCP read: -2',stage:'tls',sent:0});
+    timers.filter(t=>t.ms===300).at(-1).cb();
+    c.NativeNet.receive({id:28,type:'error',retryable:true,error:'TCP read: -2',stage:'tls',sent:0});
+    assert.equal(sent.at(-1).id,28);assert.equal(results.length,9);assert.match(results[8][0],/TCP read: -2/);
+    c.NativeNet.request('https://www.youtube.com/youtubei/v1/browse/edit_playlist?prettyPrint=false',{method:'POST',body:'{}'},(...args)=>results.push(args));
+    c.NativeNet.receive({id:29,type:'error',retryable:false,error:'TCP read: -2',stage:'response',sent:64});
+    assert.equal(sent.at(-1).id,29);assert.equal(results.length,10);assert.match(results[9][0],/TCP read: -2/);
+    // Cancel handle aborts an active request, suppresses late responses, and quiet mode skips DebugLog.
+    const logged=[];c.DebugLog={record:(k,d)=>logged.push({k,d})};
+    const cancelActive=c.NativeNet.request('https://i.ytimg.com/vi/synthetic00/mqdefault.jpg',{headers:{},binary:true,quiet:true,timeout:12000},(...args)=>results.push(args));
+    assert.equal(timers.at(-1).ms,12000);
+    cancelActive();
+    assert.deepEqual(sent.at(-1),{type:'abort',id:30});
+    c.NativeNet.receive({id:30,type:'error',retryable:true,error:'TCP read: -2',stage:'tls',sent:0});
+    assert.equal(results.length,10);assert.equal(logged.length,0);
+    c.NativeNet.request('https://i.ytimg.com/vi/synthetic01/mqdefault.jpg',{headers:{},binary:true,quiet:true,timeout:12000},(...args)=>results.push(args));
+    c.NativeNet.receive({id:31,type:'error',retryable:false,error:'TCP read: -2'});
+    assert.equal(results.length,11);assert.equal(logged.length,0);
 });
 
 test('ultrawide quality uses YouTube labels and exposes higher VP9 tiers without AV1',()=>{

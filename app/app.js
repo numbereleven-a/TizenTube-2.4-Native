@@ -270,11 +270,12 @@
             WatchHistory.tick(position,m.state==='playing' && !paused && !seeking && resumeAt===null && seekTarget===null);
             if(nativePlayable && resumeAt!==null){var targetPosition=resumeAt;resumeAt=null;if(resumePaused){paused=true;syncPause();command('pause');}seek(targetPosition);}
             if (!el('hud').hidden && seekTarget===null && !seeking) { el('time').textContent = video && video.isLive ? clock(position)+' · Прямой эфир' : clock(position)+' / '+clock(duration); el('progress').style.width = (video && video.isLive ? 100 : duration ? Math.min(100,position/duration*100) : 0)+'%'; }
-            if(((m.state==='audio-error'&&m.code===503)||(m.state==='reconnecting'&&m.audio&&m.audio.http===503&&m.audio.serverRetries>=1))&&video&&!video.isLive&&!video.accountPlayer&&Auth.signedIn()){DebugLog.record('metadata',{state:'audio-client-fallback',code:503});open(video.id,video.title,true,false,null,1,503);return;}
+            if(!nativePlayable&&((m.state==='audio-error'&&m.code===503)||(m.state==='reconnecting'&&m.audio&&m.audio.http===503&&m.audio.serverRetries>=1))&&video&&!video.isLive&&!video.accountPlayer&&Auth.signedIn()){DebugLog.record('metadata',{state:'audio-client-fallback',code:503});open(video.id,video.title,true,false,null,1,503);return;}
             var videoReconnecting503 = m.state === 'reconnecting' && m.video && m.video.http === 503 && m.video.serverRetries >= 2;
-            if (nativePlayable && video && !video.isLive && streamRefreshes < 2 && (videoReconnecting503 || ((m.state === 'video-error' || m.state === 'audio-error') && (m.code === 0 || m.code === 403 || (m.code === 503 && (m.state === 'video-error' || !video.accountPlayer)))))) {
-                var refreshTrack = m.state === 'audio-error' ? 1 : 0;
-                var refreshCode = videoReconnecting503 ? 503 : m.code;
+            var audioReconnecting503 = m.state === 'reconnecting' && m.audio && m.audio.http === 503 && m.audio.serverRetries >= 2 && video && !video.accountPlayer;
+            if (nativePlayable && video && !video.isLive && streamRefreshes < 2 && (videoReconnecting503 || audioReconnecting503 || ((m.state === 'video-error' || m.state === 'audio-error') && (m.code === 0 || m.code === 403 || (m.code === 503 && (m.state === 'video-error' || !video.accountPlayer)))))) {
+                var refreshTrack = (m.state === 'audio-error' || audioReconnecting503) ? 1 : 0;
+                var refreshCode = (videoReconnecting503 || audioReconnecting503) ? 503 : m.code;
                 streamRefreshes++;
                 var refreshAccount = !!video.accountPlayer || (refreshCode === 503 && streamRefreshes >= 2 && root.Auth && root.Auth.signedIn());
                 DebugLog.record('metadata', {state: refreshTrack ? 'audio-stream-refresh' : 'video-stream-refresh', code: refreshCode});

@@ -1,7 +1,7 @@
 (function (root) {
     'use strict';
     var module, next = 1, pending = {};
-    function timeout(id) { return setTimeout(function () { module.postMessage({type:'abort',id:id}); finish(id,'Время ожидания истекло'); },45000); }
+    function timeout(id, ms) { return setTimeout(function () { module.postMessage({type:'abort',id:id}); finish(id,'Время ожидания истекло'); }, ms || 45000); }
     function bytes(text) {
         var s = unescape(encodeURIComponent(text)), out = new Uint8Array(s.length), i;
         for (i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
@@ -32,26 +32,34 @@
                 else text = decode(p.chunks);
             } catch (e) { if (!error) error = 'Неверная кодировка ответа'; }
         }
-        if(root.DebugLog && (error || p.phase!=='api'||p.retried))root.DebugLog.record('network',{state:p.phase,http:p.status,ok:!error,endpoint:p.endpoint,retries:p.retried});
+        if(root.DebugLog && !p.quiet && (error || p.phase!=='api'||p.retried))root.DebugLog.record('network',{state:p.phase,http:p.status,ok:!error,endpoint:p.endpoint,retries:p.retried});
         p.callback(error, text, p.status, p.headers);
     }
     root.NativeNet = {
         attach: function (element) { module = element; },
         request: function (url, options, callback) {
             options = options || {};
-            if (!module) { callback('Нативный модуль недоступен'); return; }
-            var a = document.createElement('a'), id = next++, headers = '', name, timer, bodyBuf, optHeaders = options.headers || {};
+            if (!module) { callback('Нативный модуль недоступен'); return function () {}; }
+            var a = document.createElement('a'), id = next++, headers = '', name, timer, bodyBuf, optHeaders = options.headers || {}, timeoutMs = options.timeout || 45000;
             a.href = url;
-            if (a.protocol !== 'https:') { callback('Нужен HTTPS'); return; }
-            try { bodyBuf = bytes(options.body || ''); } catch (e) { callback('Неверная кодировка ответа'); return; }
+            if (a.protocol !== 'https:') { callback('Нужен HTTPS'); return function () {}; }
+            try { bodyBuf = bytes(options.body || ''); } catch (e) { callback('Неверная кодировка ответа'); return function () {}; }
             for (name in optHeaders) if (optHeaders.hasOwnProperty(name)) headers += name + ': ' + optHeaders[name] + '\r\n';
-            timer = timeout(id);
+            timer = timeout(id, timeoutMs);
             var request = {type:'request', id:id, host:a.hostname, port:443, path:(a.pathname.charAt(0) === '/' ? '' : '/') + a.pathname + a.search,
                 method:options.method || 'GET', headers:headers, mode:root.playerSettings.tls, body:bodyBuf};
             if(options.freshConnection)request.freshConnection=true;
-            pending[id] = {callback:callback, chunks:[], size:0, status:0, headers:'',binary:!!options.binary,timer:timer,request:request,retried:0,phase:a.pathname.indexOf('/api/stats/playback')===0?'playback':a.pathname.indexOf('/api/stats/watchtime')===0?'watchtime':'api'};
-            pending[id].endpoint=(/\/youtubei\/v1\/(player|search|browse|next)(?:\/|$)/.exec(a.pathname)||[])[1]||(a.hostname==='suggestqueries.google.com'?'suggest':a.hostname==='www.youtube.com'&&a.pathname==='/'?'bootstrap':a.pathname.indexOf('/s/player/')===0?'script':pending[id].phase);
+            var entry = {callback:callback, chunks:[], size:0, status:0, headers:'',binary:!!options.binary,quiet:!!options.quiet,timeoutMs:timeoutMs,currentId:id,timer:timer,request:request,retried:0,phase:a.pathname.indexOf('/api/stats/playback')===0?'playback':a.pathname.indexOf('/api/stats/watchtime')===0?'watchtime':'api'};
+            entry.endpoint=(/\/youtubei\/v1\/(player|search|browse|next)(?:\/|$)/.exec(a.pathname)||[])[1]||(a.hostname==='suggestqueries.google.com'?'suggest':a.hostname==='www.youtube.com'&&a.pathname==='/'?'bootstrap':a.pathname.indexOf('/s/player/')===0?'script':entry.phase);
+            pending[id] = entry;
             module.postMessage(request);
+            return function () {
+                clearTimeout(entry.timer);
+                if (pending[entry.currentId] === entry) {
+                    delete pending[entry.currentId];
+                    if (module) module.postMessage({type:'abort', id:entry.currentId});
+                }
+            };
         },
         receive: function (m) {
             var p = pending[m.id];
@@ -64,20 +72,21 @@
             }
             if (m.type === 'done') finish(m.id, p.status >= 200 && p.status < 300 ? null : 'HTTP ' + p.status, true);
             if (m.type === 'error') {
-                if(root.DebugLog){var technical=String(m.error||''),number=/:\s*(-?\d+)/.exec(technical);root.DebugLog.record('network',{state:/^DNS/.test(technical)?'dns':/^TCP/.test(technical)?'tcp':/^timeout/.test(technical)?'timeout':/SSL|TLS|X509/.test(technical)?'tls':'transport',code:number?Number(number[1]):0,http:p.status,inputBytes:p.size,retries:p.retried,endpoint:p.endpoint,stage:m.stage,reused:m.reused,offset:m.sent});}
-                // Search and player metadata are read-only POSTs. Retry a dropped read
-                // before any HTTP response, without replaying mutation POSTs.
-                var readOnlyPostFailed = p.request.host === 'www.youtube.com' &&
-                    (p.endpoint === 'player' || p.endpoint === 'search') &&
-                    p.request.method === 'POST' && m.error === 'TCP read: -2';
+                if(root.DebugLog && !p.quiet){var technical=String(m.error||''),number=/:\s*(-?\d+)/.exec(technical);root.DebugLog.record('network',{state:/^DNS/.test(technical)?'dns':/^TCP/.test(technical)?'tcp':/^timeout/.test(technical)?'timeout':/SSL|TLS|X509/.test(technical)?'tls':'transport',code:number?Number(number[1]):0,http:p.status,inputBytes:p.size,retries:p.retried,endpoint:p.endpoint,stage:m.stage,reused:m.reused,offset:m.sent});}
+                // Read-only YouTube POSTs can safely retry a dropped read before any HTTP
+                // response, without replaying mutation POSTs like edit_playlist or like.
+                var readOnlyPost = p.request.host === 'www.youtube.com' &&
+                    p.request.method === 'POST' &&
+                    (p.endpoint === 'player' || p.endpoint === 'search' || p.endpoint === 'next' ||
+                    (p.endpoint === 'browse' && p.request.path.indexOf('/edit_playlist') < 0));
+                var readOnlyPostFailed = readOnlyPost && m.error === 'TCP read: -2';
                 var tlsHandshakeDrop = p.request.host === 'www.youtube.com' &&
                     m.error === 'TCP read: -2' && m.stage === 'tls' && m.sent === 0;
-                var retryLimit = tlsHandshakeDrop && (p.endpoint === 'search' || (p.endpoint === 'bootstrap' && p.request.method === 'GET')) ? 4 :
-                    (readOnlyPostFailed && m.stage === 'tls' && m.sent === 0 ? 2 : 1);
+                var retryLimit = tlsHandshakeDrop && (p.request.method === 'GET' || readOnlyPost) ? 4 : 1;
                 if ((m.retryable || readOnlyPostFailed) && p.retried < retryLimit && !p.status && !p.size) {
                     delete pending[m.id]; clearTimeout(p.timer); var id=next++;
-                    p.retried++;p.request.id=id;p.request.freshConnection=true;pending[id]=p;
-                    p.timer=setTimeout(function(){p.timer=timeout(id);module.postMessage(p.request);},[300,900,1500,2500][p.retried-1]);
+                    p.retried++;p.currentId=id;p.request.id=id;p.request.freshConnection=true;pending[id]=p;
+                    p.timer=setTimeout(function(){p.timer=timeout(id,p.timeoutMs);module.postMessage(p.request);},[300,900,1500,2500][p.retried-1]);
                 } else finish(m.id, 'Ошибка сети: ' + (m.error || 'TLS'));
             }
         }

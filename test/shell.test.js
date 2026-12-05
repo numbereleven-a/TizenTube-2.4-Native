@@ -77,3 +77,105 @@ test('search filters forward params and card menu supports channel jump and Watc
     assert.equal(s.c.Shell.back(),true);
     assert.equal(searchCalls.shift().params,'EgIQAg==');
 });
+
+test('thumbnails fall back from WebKit to NativeNet per host, cap concurrency, handle redirects and revoke blobs',()=>{
+    const nodes={},feedRequests=[],nativeCalls=[],timers=[],blobs=[],revoked=[];
+    let nextTimer=1,nextBlob=1;
+    const document={activeElement:null,createElement(tag){
+        const n={tagName:tag.toUpperCase(),id:'',className:'',children:[],hidden:false,attrs:{},
+            appendChild(c){c.parentNode=this;this.children.push(c);},
+            setAttribute(k,v){this.attrs[k]=v;},
+            getAttribute(k){return this.attrs[k]||null;},
+            removeAttribute(k){delete this.attrs[k];if(k==='src')delete this._src;},
+            focus(){document.activeElement=this;},
+            contains(c){return c===this||this.children.some(x=>x.contains(c));},
+            getBoundingClientRect:()=>({top:0,bottom:100,left:200,right:300}),
+            querySelectorAll(selector){let found=[];for(const c of this.children){if(selector==='.card'?c.className.indexOf('card')>=0:c.tagName===selector.toUpperCase())found.push(c);found.push(...c.querySelectorAll(selector));}return found;},
+            querySelector(s){return this.querySelectorAll(s)[0]||null;}};
+        Object.defineProperties(n,{
+            textContent:{get(){return this.text;},set(v){this.text=v;this.children=[];}},
+            src:{get(){return this._src||'';},set(v){this._src=v;this.attrs.src=v;}},
+            firstChild:{get(){return this.children[0];}},
+            lastChild:{get(){return this.children.at(-1);}}
+        });
+        return n;
+    },getElementById(id){if(nodes[id])return nodes[id];for(const n of nodes['nav-items']?.children||[])if(n.id===id)return n;const n=this.createElement('div');n.id=id;return nodes[id]=n;}};
+    document.documentElement={contains:n=>!!n.parentNode};
+    const c={
+        document,
+        setTimeout:(cb,ms)=>{const t={id:nextTimer++,cb,ms,cleared:false};timers.push(t);return t.id;},
+        clearTimeout:id=>{const t=timers.find(x=>x.id===id);if(t)t.cleared=true;},
+        Auth:{signedIn:()=>true},
+        YouTube:{account:cb=>cb(null,{name:'Synthetic'}),feed:(id,token,cb)=>feedRequests.push({id,token,cb})},
+        playerSettings:{recommendations:true,tls:'auto'},
+        Blob:function(parts,opts){this.parts=parts;this.type=opts&&opts.type||'';},
+        URL:{createObjectURL:blob=>{const u='blob:synthetic/'+(nextBlob++);blobs.push({u,blob});return u;},revokeObjectURL:u=>revoked.push(u)},
+        NativeNet:{request:(url,options,cb)=>{const call={url,options,cb,aborted:false};nativeCalls.push(call);return()=>{call.aborted=true;};}}
+    };
+    vm.createContext(c);vm.runInContext(fs.readFileSync('app/shell.js','utf8'),c);
+    c.Shell.ready();feedRequests.shift().cb(null,{items:[],shelves:[],continuation:''});
+
+    // 1. In auto mode, direct <img> is tried first; timeout promotes host after NativeNet succeeds and caps concurrency at 3.
+    c.Shell.results(items(0,5));
+    const imgs=nodes.results.querySelectorAll('img');
+    assert.equal(nativeCalls.length,0);
+    assert.equal(imgs[0].src,'https://i.ytimg.com/vi/synthetic00/mqdefault.jpg');
+    const firstTimer=timers.find(t=>!t.cleared&&t.ms===3000);
+    firstTimer.cb();
+    assert.equal(nativeCalls.length,1);
+    assert.equal(nativeCalls[0].options.binary,true);
+    assert.equal(nativeCalls[0].options.quiet,true);
+    assert.equal(nativeCalls[0].options.timeout,12000);
+    const jpeg=new Uint8Array([0xff,0xd8,0xff,0xd9]).buffer;
+    nativeCalls[0].cb(null,jpeg,200,'Content-Type: image/jpeg\r\n');
+    assert.equal(imgs[0].src,'blob:synthetic/1');
+    // Host promoted -> remaining 4 direct cards swept, capped at 3 concurrent active NativeNet requests.
+    assert.equal(nativeCalls.length,4);
+    nativeCalls[1].cb(null,jpeg,200,'Content-Type: image/jpeg\r\n');
+    assert.equal(nativeCalls.length,5);
+    assert.equal(imgs[1].src,'blob:synthetic/2');
+
+    // 2. Opening a video (Shell.remember) aborts all in-flight NativeNet requests and revokes every blob URL.
+    c.Shell.remember();
+    assert.equal(nativeCalls[2].aborted,true);
+    assert.equal(nativeCalls[3].aborted,true);
+    assert.equal(nativeCalls[4].aborted,true);
+    assert.deepEqual(revoked,['blob:synthetic/1','blob:synthetic/2']);
+
+    // 3. Returning to home: promoted host i.ytimg.com skips direct <img> and goes straight to NativeNet.
+    nativeCalls.length=0;revoked.length=0;
+    c.Shell.restore();
+    assert.equal(nativeCalls.length,3);
+
+    // 4. Broken channel avatar on another host falls back to icons/person.png without promoting yt3.ggpht.com.
+    nativeCalls.length=0;revoked.length=0;
+    c.Shell.results([
+        {id:'UC1',title:'Ch 1',isChannel:true,avatar:'https://yt3.ggpht.com/bad-avatar'},
+        {id:'UC2',title:'Ch 2',isChannel:true,avatar:'https://yt3.ggpht.com/good-avatar'}
+    ]);
+    const chImgs=nodes.results.querySelectorAll('img');
+    assert.equal(nativeCalls.length,0);
+    chImgs[0].onerror();
+    assert.equal(nativeCalls.length,1);
+    nativeCalls[0].cb('HTTP 404',undefined,404,'Content-Type: text/plain\r\n');
+    assert.equal(chImgs[0].src,'icons/person.png');
+    assert.equal(nativeCalls.length,1); // Ch 2 stayed direct, yt3.ggpht.com was not promoted.
+
+    // 5. Redirect over HTTPS is followed; switching to TLS 1.3 uses NativeNet immediately for all HTTPS images.
+    nativeCalls.length=0;
+    c.playerSettings.tls='1.3';
+    c.Shell.results([{id:'UC3',title:'Ch 3',isChannel:true,avatar:'https://yt3.ggpht.com/redir-avatar'}]);
+    assert.equal(nativeCalls.length,1);
+    nativeCalls[0].cb('HTTP 302',undefined,302,'Location: https://lh3.googleusercontent.com/final.jpg\r\n');
+    assert.equal(nativeCalls.length,2);
+    assert.equal(nativeCalls[1].url,'https://lh3.googleusercontent.com/final.jpg');
+    nativeCalls[1].cb(null,jpeg,200,'Content-Type: image/webp\r\n');
+    assert.match(nodes.results.querySelector('img').src,/^blob:synthetic\//);
+
+    // 6. Changing TLS mode back to auto resets promoted host memory so direct <img> is tried again.
+    nativeCalls.length=0;
+    c.playerSettings.tls='auto';
+    c.Shell.results(items(10,1));
+    assert.equal(nativeCalls.length,0);
+    assert.equal(nodes.results.querySelector('img').src,'https://i.ytimg.com/vi/synthetic10/mqdefault.jpg');
+});

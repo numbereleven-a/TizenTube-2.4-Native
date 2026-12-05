@@ -5,7 +5,8 @@
     window.omegaChannelTrace=function(data,continuation,rows,gridToken){var counts={};function walk(value){if(!value||typeof value!=='object')return;for(var key in value)if(value.hasOwnProperty(key)){if(/Renderer$|Action$|Command$|Continuation$|ViewModel$|^alert/.test(key))counts[key]=(counts[key]||0)+1;walk(value[key]);}}walk(data);post({type:'channel-shape',continuation:continuation,rows:rows,gridToken:gridToken,counts:counts});};
     var apiPending={},apiSerial=0,requestApi=NativeNet.request;
     NativeNet.request=function(url,options,cb){var match=/\/youtubei\/v1\/(player|search|browse|next)/.exec(url),kind=match?match[1]:/\/s\/player\//.test(url)?'script':/youtube\.com\/tv/.test(url)?'tv':'other',id=++apiSerial,started=Date.now();apiPending[id]={kind:kind,started:started};
-        requestApi(url,options,function(error,body,status,headers){delete apiPending[id];post({type:'api-progress',id:id,kind:kind,ok:!error,http:status||0,elapsedMs:Date.now()-started,bytes:body?body.length:0});cb(error,body,status,headers);});
+        var cancel=requestApi(url,options,function(error,body,status,headers){delete apiPending[id];post({type:'api-progress',id:id,kind:kind,ok:!error,http:status||0,elapsedMs:Date.now()-started,bytes:body?(body.byteLength||body.length||0):0});cb(error,body,status,headers);});
+        return function(){delete apiPending[id];if(typeof cancel==='function')cancel();};
     };
     var fixStream=StreamDecipher.fix;
     StreamDecipher.fix=function(formats,player,key,cb,timestamp){var started=Date.now();post({type:'decipher-progress',state:'start'});fixStream(formats,player,key,function(error,values){post({type:'decipher-progress',state:'done',ok:!error,elapsedMs:Date.now()-started});cb(error,values);},timestamp);};
