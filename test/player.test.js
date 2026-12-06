@@ -27,18 +27,28 @@ test('SponsorBlock merges overlaps and waits for the native seek to complete',()
     ]),200);
     sb.tick(5.2,60,false); sb.tick(5.7,60,false); sb.tick(15,60,true); sb.tick(15,60,false);
     assert.deepEqual(seeks,[15]);
-    sb.tick(6,60,false); assert.deepEqual(seeks,[15,15]); // revisiting the sponsorship skips it again
-    sb.tick(2,60,false); sb.tick(6,60,false); assert.deepEqual(seeks,[15,15,15]); // backward jump clears waiting
-    sb.reset(); sb.segments=[{start:1,end:10}]; sb.tick(2,0,false); assert.deepEqual(seeks,[15,15,15]); // unknown duration does not seek negative
+    // Keyframe-aligned landing before target (inside [target-0.75, target-0.15)) must not trigger an infinite re-seek loop.
+    sb.tick(6,60,false); assert.deepEqual(seeks,[15,15]);
+    sb.tick(11.0,60,false); sb.tick(14.3,60,false); sb.tick(14.6,60,false); sb.tick(14.8,60,false); sb.tick(15.1,60,false);
+    assert.deepEqual(seeks,[15,15]);
+    sb.tick(6,60,false); sb.tick(2,60,false); sb.tick(6,60,false); assert.deepEqual(seeks,[15,15,15,15]); // backward jump clears waiting
+    sb.reset(); sb.segments=[{start:1,end:10}]; sb.tick(2,0,false); assert.deepEqual(seeks,[15,15,15,15]); // unknown duration does not seek negative
 });
-test('SponsorBlock ignores an obsolete video response and handles missing segments',()=>{
+test('SponsorBlock ignores an obsolete video response, disabled late replies, and clears prior segments on 404',()=>{
     let reply, calls=0;
     const c=load('app/sponsorblock.js',{NativeNet:{request:(u,o,cb)=>reply=cb}});
     const sb=new c.SponsorBlock(()=>calls++);
     sb.load('synthetic01',1,()=>2,()=>{throw Error('obsolete response');});
     reply(null,'[]',200); assert.equal(sb.segments.length,0);
+    sb.segments=[{start:1,end:5}];
     sb.load('synthetic02',2,()=>2,(error,count)=>{assert.equal(error,null);assert.equal(count,0);});
-    reply('HTTP 404','',404); sb.tick(1,20,false);assert.equal(calls,0);
+    reply('HTTP 404','',404); assert.equal(sb.segments.length,0); sb.tick(1,20,false);assert.equal(calls,0);
+    // Disabling SponsorBlock while fetch is in flight drops the late response.
+    let lateCalled=false;
+    sb.load('synthetic03',3,()=>3,()=>{lateCalled=true;});
+    sb.enabled=false;
+    reply(null,JSON.stringify([{actionType:'skip',segment:[2,10]}]),200);
+    assert.equal(lateCalled,false);assert.equal(sb.segments.length,0);
 });
 test('SponsorBlock requests only selected categories and avoids requests when none are enabled',()=>{
     const requests=[],seeks=[];
@@ -155,6 +165,22 @@ test('network retries a safe pre-request failure once and completes the API resp
     c.NativeNet.request('https://i.ytimg.com/vi/synthetic01/mqdefault.jpg',{headers:{},binary:true,quiet:true,timeout:12000},(...args)=>results.push(args));
     c.NativeNet.receive({id:31,type:'error',retryable:false,error:'TCP read: -2'});
     assert.equal(results.length,11);assert.equal(logged.length,0);
+    // GET to image hosts also gets up to 4 retries on clean TLS handshake drop.
+    c.NativeNet.request('https://yt3.googleusercontent.com/avatar.jpg',{headers:{},binary:true,quiet:true,timeout:15000},(...args)=>results.push(args));
+    for (const [id, delay] of [[32,300],[33,900],[34,1500],[35,2500]]) {
+        c.NativeNet.receive({id,type:'error',retryable:true,error:'TCP read: -2',stage:'tls',sent:0});
+        timers.filter(t=>t.ms===delay).at(-1).cb();
+        assert.equal(sent.at(-1).id,id+1);
+        assert.equal(sent.at(-1).freshConnection,true);
+    }
+    c.NativeNet.receive({id:36,type:'headers',status:200});
+    c.NativeNet.receive({id:36,type:'data',body:new Uint8Array([1,2,3]).buffer});
+    c.NativeNet.receive({id:36,type:'done'});
+    assert.equal(results.length,12);assert.equal(results[11][0],null);
+    // Detaching native module (crash) immediately fails all pending requests.
+    c.NativeNet.request('https://www.youtube.com/youtubei/v1/search',{method:'POST',body:'{}'},(...args)=>results.push(args));
+    c.NativeNet.attach(null);
+    assert.equal(results.length,13);assert.match(results[12][0],/Нативный модуль недоступен/);
 });
 
 test('ultrawide quality uses YouTube labels and exposes higher VP9 tiers without AV1',()=>{

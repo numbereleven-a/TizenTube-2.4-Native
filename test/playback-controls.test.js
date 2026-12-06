@@ -129,10 +129,13 @@ test('native integration handles seek preview, idle hiding and optional pause un
     nodes.query.events.input();fire(350);suggestionsReply(null,JSON.stringify(['synthetic',['synthetic one','synthetic two','synthetic three']]));
     const suggestions=nodes['search-suggestions'].children;
     key(38);assert.equal(document.activeElement,suggestions[2]);key(38);assert.equal(document.activeElement,suggestions[1]);
-    key(40);key(40);assert.equal(document.activeElement,nodes.query);assert.equal(nodes.query.value,'synthetic');
-    key(40);assert.equal(document.activeElement,suggestions[0]);key(38);assert.equal(document.activeElement,nodes.query);
+    key(40);key(40);assert.equal(document.activeElement,nodes.search);assert.equal(nodes['search-suggestions'].hidden,true);assert.equal(nodes.query.value,'synthetic');
+    nodes['search-suggestions'].hidden=false;nodes.query.focus();
+    key(40);assert.equal(document.activeElement,suggestions[0]);key(38);assert.equal(document.activeElement,nodes.search);assert.equal(nodes['search-suggestions'].hidden,true);
+    nodes['search-suggestions'].hidden=false;nodes.query.focus();
     if(listeners.keyup)listeners.keyup({keyCode:38});assert.equal(document.activeElement,nodes.query);
-    key(65385);assert.equal(document.activeElement,suggestions[2]);key(10009);assert.equal(document.activeElement,nodes.query);
+    key(65385);assert.equal(document.activeElement,suggestions[2]);key(10009);assert.equal(document.activeElement,nodes.search);assert.equal(nodes['search-suggestions'].hidden,true);
+    nodes['search-suggestions'].hidden=false;nodes.query.focus();
     let prevented=false;listeners.keydown({keyCode:229,preventDefault(){prevented=true;}});assert.equal(prevented,false);
     context.YouTube.search=(query,cb)=>{searched=query;cb(null,[]);};context.Shell.searching=()=>{};
     key(38);key(13);assert.equal(searched,'synthetic three');assert.equal(nodes['search-suggestions'].hidden,true);
@@ -351,4 +354,57 @@ test('playback menu shows audio switcher only for multi-track videos and preserv
     assert.equal(pickedAudio.length,1);assert.equal(pickedAudio[0].id,'en.4');
     s.nodes['play-quality'].click();
     assert.deepEqual(qualityAudioIds,['ru.3']);
+});
+test('failed related video restores home, in-player loading blocks hidden home keys, search keyboard escapes cleanly, and crash resets nativeReady',()=>{
+    const nodes={},commands=[],timers=new Map(),listeners={},storage={};let timerId=0,callbacks,shellKeys=0,attachedCount=0,detachedCount=0,connectErrCalled=0;
+    const document={activeElement:null,createEvent:()=>({initEvent(){}}),createElement(){const n={style:{},hidden:false,children:[],events:{},postMessage:m=>commands.push({...m}),focus(){document.activeElement=this;if(this.events.focus)this.events.focus();},appendChild(child){this.children.push(child);},addEventListener(type,cb){this.events[type]=cb;},dispatchEvent(){},click(){if(this.onclick)this.onclick();},querySelectorAll:()=>[]};Object.defineProperty(n,'textContent',{get(){return this._t||'';},set(v){this._t=v;this.children=[];}});return n;},getElementById(id){return nodes[id]||(nodes[id]=this.createElement());},addEventListener:(type,cb)=>listeners[type]=cb};
+    document.getElementById('native-container').addEventListener=(type,cb)=>listeners['native-'+type]=cb;
+    document.getElementById('search-suggestions').hidden=true;
+    const info={id:'synthetic01',cpn:'synthetic-nonce1',title:'Synthetic',duration:200,userAgent:'synthetic',formats:[{url:'https://example.test/v',contentLength:'100'}]},pair=[{height:1080,fps:60,url:'https://example.test/v',contentLength:'100'},{url:'https://example.test/a',contentLength:'100'}];
+    let initResult=null,pendingOpenCb=null;
+    const context={document,localStorage:{getItem:k=>storage[k]||null,setItem:(k,v)=>storage[k]=v},setTimeout:(cb,delay)=>{timers.set(++timerId,{cb,delay});return timerId;},clearTimeout:id=>timers.delete(id),SponsorBlock:function(){this.loadSerial=0;this.reset=function(){};this.load=function(){};this.tick=function(){};},NativeNet:{attach(el){if(el)attachedCount++;else detachedCount++;},receive(){},request(){}},Shell:{ready(){},connectError(){connectErrCalled++;},remember(){},restore(){},results(){},key(){shellKeys++;return true;}},PlaybackControls:{start:(i,h)=>callbacks=h,dismiss(){},stop(){},tick(){},key(){return false;}},YouTube:{codec:()=>'h264',qualityLabel:f=>f.height+'p',init:cb=>cb(initResult),player:(id,cb)=>{if(id==='pending')pendingOpenCb=cb;else if(id==='bad')cb('Видео недоступно');else cb(null,info);},select:()=>pair},DebugLog:{record(){},active(){},player(){}},WatchHistory:{start(){},stop(){},tick(){}},StreamDecipher:{cancel(){}}};
+    vm.createContext(context);
+    vm.runInContext(fs.readFileSync('app/search-keyboard.js','utf8'),context);
+    vm.runInContext(fs.readFileSync('app/app.js','utf8'),context);
+    function key(keyCode){listeners.keydown({keyCode,preventDefault(){}});}
+    // 1. Startup YouTube.init failure triggers Shell.connectError
+    initResult='Network failed';
+    listeners['native-message']({data:{type:'ready',ok:true,nativePlayer:true,elementaryStreams:true}});
+    assert.equal(connectErrCalled,1);
+    initResult=null;
+    nodes['search-form'].onsubmit({preventDefault(){}});
+    // 2. Opening a failed Related Video restores home instead of stranding on a black screen
+    context.omegaOpen('synthetic01');
+    assert.equal(nodes.home.hidden,true);
+    callbacks.openVideo({id:'bad',title:'Broken Related'});
+    assert.equal(nodes.home.hidden,false);assert.equal(nodes.hud.hidden,true);assert.match(nodes.status.textContent,/Видео недоступно/);
+    // 3. During in-player loading, remote keys do NOT leak to hidden Shell.key and omegaOpen does not reset loop
+    context.omegaOpen('synthetic01');
+    callbacks.toggleLoop();assert.equal(callbacks.loop(),true);
+    callbacks.openVideo({id:'pending',title:'Loading Related'});
+    assert.equal(nodes.home.hidden,true);
+    const beforeShell=shellKeys;
+    key(40);key(39);key(13);
+    assert.equal(shellKeys,beforeShell);
+    // Calling omegaOpen while already loading must return before mutating state
+    context.omegaOpen('synthetic01');
+    // Cancel pending in-player load via Back
+    key(10009);assert.equal(nodes.home.hidden,false);
+    // 4. SearchKeyboard <-> suggestions Back press escapes cleanly to #search (no focus trap)
+    storage['omega-search-history']=JSON.stringify(['cats']);
+    nodes['search-form'].hidden=false;nodes.query.value='';
+    const histBtn=document.createElement('button');histBtn.textContent='cats';nodes['search-suggestions'].appendChild(histBtn);nodes['search-suggestions'].hidden=false;
+    nodes.query.focus();assert.equal(nodes['search-keyboard'].hidden,false);
+    key(10009); // leaves keyboard -> focuses suggestion
+    assert.equal(nodes['search-keyboard'].hidden,true);assert.equal(document.activeElement,histBtn);
+    key(10009); // leaves suggestions -> focuses #search (does NOT reopen keyboard!)
+    assert.equal(nodes['search-keyboard'].hidden,true);assert.equal(nodes['search-suggestions'].hidden,true);assert.equal(document.activeElement,nodes.search);
+    // 5. Native module crash while !playing resets nativeReady, detaches NativeNet, and shows status
+    const beforeDetach=detachedCount;
+    listeners['native-crash']();
+    assert.equal(detachedCount,beforeDetach+1);
+    assert.match(nodes.status.textContent,/Сбой нативного модуля/);
+    const opensBefore=commands.filter(m=>m.command==='open').length;
+    context.omegaOpen('synthetic01');
+    assert.equal(commands.filter(m=>m.command==='open').length,opensBefore);
 });

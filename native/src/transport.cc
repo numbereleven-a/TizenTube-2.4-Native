@@ -71,6 +71,12 @@ static bool Number(const std::string& s, unsigned base, uint64_t* n) {
     }
     return true;
 }
+static bool SameAddress(const pp::NetAddress& a, const pp::NetAddress& b) {
+    if (a.is_null() || b.is_null()) return false;
+    PP_NetAddress_IPv4 va{}, vb{};
+    return a.DescribeAsIPv4Address(&va) && b.DescribeAsIPv4Address(&vb) &&
+           va.port == vb.port && memcmp(va.addr, vb.addr, sizeof(va.addr)) == 0;
+}
 class Transport;
 class Request {
 public:
@@ -78,7 +84,7 @@ public:
     ~Request();
     void Begin();
     void StartDns();
-    void OnSharedAddress(const pp::NetAddress& address);
+    void OnSharedAddresses(const std::vector<pp::NetAddress>& addresses, size_t start_index);
     void Finish(const std::string& error);
     void Prepare(const pp::VarDictionary& message);
     bool reusable() const { return reusable_; }
@@ -129,10 +135,14 @@ private:
         phase_ms_[phase_] += (now - phase_started_) * 1000;
         phase_ = phase; phase_started_ = now;
     }
-    int id_, port_;
+    int id_, port_, handshake_gen_;
     Operation operation_;
-    bool done_, write_pending_, read_pending_, flush_scheduled_, read_ready_, headers_done_, chunked_, has_length_, chunk_end_;
+    bool done_, write_pending_, read_pending_, flush_scheduled_, read_ready_, headers_done_, chunked_, has_length_, chunk_end_, address_failed_;
     int32_t read_result_, read_call_, read_size_;
+    std::vector<pp::NetAddress> addresses_;
+    size_t address_index_, address_tries_;
+    uint16_t tried_mask_;
+    pp::NetAddress current_address_;
     std::vector<char> outgoing_, wire_queue_, output_;
     char incoming_[65536];
     size_t request_offset_, wire_offset_, incoming_offset_;
@@ -140,7 +150,9 @@ private:
     int chunk_state_;
     std::string host_, method_, mode_, request_, response_;
     void Resolved(int32_t code);
-    void Connect(const pp::NetAddress& address);
+    void ConnectCurrent();
+    bool TryNextAddress();
+    void HandshakeTimeout(int32_t, int gen);
     void ReportTls(bool reused);
     void Connected(int32_t code);
     void Written(int32_t code);
@@ -238,22 +250,56 @@ public:
     bool NativeBytes(int id, const char* p, size_t n) { return player_->Bytes(id, p, n); }
     mbedtls_x509_crt* roots() { return &roots_; }
     mbedtls_ssl_config* config(const std::string& mode) { return &configs_[mode == "1.2" ? 1 : mode == "1.3" ? 2 : 0]; }
-    pp::NetAddress Address(const std::string& key) {
+    bool Addresses(const std::string& key, std::vector<pp::NetAddress>* out, size_t* start) {
         auto it = dns_.find(key);
-        if (it == dns_.end()) return pp::NetAddress();
-        if (pp::Module::Get()->core()->GetTimeTicks() - it->second.at > 120) { dns_.erase(it); return pp::NetAddress(); }
-        return it->second.address;
+        if (it == dns_.end()) return false;
+        if (it->second.addresses.empty() || pp::Module::Get()->core()->GetTimeTicks() - it->second.at > 120) {
+            dns_.erase(it); return false;
+        }
+        *out = it->second.addresses;
+        *start = it->second.index % it->second.addresses.size();
+        return true;
     }
-    void RememberAddress(const std::string& key, const pp::NetAddress& address) {
+    void RememberAddresses(const std::string& key, const std::vector<pp::NetAddress>& addresses) {
+        if (addresses.empty()) return;
         if (dns_.size() >= 32) dns_.erase(dns_.begin());
-        dns_[key] = {address, pp::Module::Get()->core()->GetTimeTicks()};
+        AddressEntry entry;
+        entry.addresses = addresses;
+        entry.index = 0;
+        entry.failures = 0;
+        entry.at = pp::Module::Get()->core()->GetTimeTicks();
+        dns_[key] = std::move(entry);
     }
-    void ForgetAddress(const std::string& key) { dns_.erase(key); }
+    void MarkAddressHealthy(const std::string& key, const pp::NetAddress& address) {
+        auto it = dns_.find(key);
+        if (it == dns_.end() || it->second.addresses.empty()) return;
+        it->second.failures = 0;
+        for (size_t i = 0; i < it->second.addresses.size(); ++i) {
+            if (SameAddress(it->second.addresses[i], address)) { it->second.index = i; break; }
+        }
+    }
+    void AdvanceAddress(const std::string& key, const pp::NetAddress& failed) {
+        auto it = dns_.find(key);
+        if (it == dns_.end() || it->second.addresses.empty()) return;
+        const size_t n = it->second.addresses.size();
+        if (!SameAddress(it->second.addresses[it->second.index % n], failed)) return;
+        it->second.index = (it->second.index + 1) % n;
+        if (++it->second.failures >= n) dns_.erase(it);
+    }
+    bool CurrentAddressIndex(const std::string& key, const std::vector<pp::NetAddress>& list, size_t* out) const {
+        auto it = dns_.find(key);
+        if (it == dns_.end() || it->second.addresses.empty()) return false;
+        const pp::NetAddress& preferred = it->second.addresses[it->second.index % it->second.addresses.size()];
+        for (size_t i = 0; i < list.size(); ++i) {
+            if (SameAddress(list[i], preferred)) { *out = i; return true; }
+        }
+        return false;
+    }
     bool ClaimOrWaitDns(const std::string& key, int id) {
         if (dns_owner_.count(key)) { dns_waiters_[key].push_back(id); return false; }
         dns_owner_[key] = id; return true;
     }
-    void ResolveDnsWaiters(const std::string& key, int id, const pp::NetAddress& address);
+    void ResolveDnsWaiters(const std::string& key, int id, const std::vector<pp::NetAddress>& addresses);
     void ReleaseDns(const std::string& key, int id);
     int Resume(const std::string& key, mbedtls_ssl_context* ssl) {
         auto it = sessions_.find(key);
@@ -286,7 +332,7 @@ private:
     pp::CompletionCallbackFactory<Transport> callbacks_;
     mbedtls_x509_crt roots_;
     mbedtls_ssl_config configs_[3];
-    struct AddressEntry { pp::NetAddress address; double at; };
+    struct AddressEntry { std::vector<pp::NetAddress> addresses; size_t index = 0; size_t failures = 0; double at = 0; };
     struct Session { mbedtls_ssl_session value; double at; Session() : at(pp::Module::Get()->core()->GetTimeTicks()) { mbedtls_ssl_session_init(&value); } ~Session() { mbedtls_ssl_session_free(&value); } };
     struct Idle { std::unique_ptr<Request> request; double at; };
     std::map<std::string, AddressEntry> dns_;
@@ -305,10 +351,10 @@ private:
     }
 };
 Request::Request(Transport* owner, const pp::VarDictionary& m)
-    : owner_(owner), callbacks_(this), gzip_(false), gzip_done_(false), retryable_(false), id_(m.Get("id").AsInt()), port_(m.Get("port").AsInt()), operation_(Handshake),
+    : owner_(owner), callbacks_(this), gzip_(false), gzip_done_(false), retryable_(false), id_(m.Get("id").AsInt()), port_(m.Get("port").AsInt()), handshake_gen_(0), operation_(Handshake),
       done_(false), write_pending_(false), read_pending_(false), flush_scheduled_(false), read_ready_(false),
-      headers_done_(false), chunked_(false), has_length_(false), chunk_end_(false), read_result_(0),
-      read_call_(0), read_size_(0), request_offset_(0), wire_offset_(0), incoming_offset_(0), remaining_(0), chunk_remaining_(0), received_(0), chunk_state_(0),
+      headers_done_(false), chunked_(false), has_length_(false), chunk_end_(false), address_failed_(false), read_result_(0),
+      read_call_(0), read_size_(0), address_index_(0), address_tries_(0), tried_mask_(0), request_offset_(0), wire_offset_(0), incoming_offset_(0), remaining_(0), chunk_remaining_(0), received_(0), chunk_state_(0),
       host_(m.Get("host").AsString()), method_(m.Get("method").AsString()), mode_(m.Get("mode").AsString()) {
     mbedtls_ssl_init(&ssl_); reusable_ = false; reused_ = false;
     Prepare(m);
@@ -325,7 +371,8 @@ void Request::Prepare(const pp::VarDictionary& m) {
     endpoint_ = m.Get("endpoint").is_string() ? m.Get("endpoint").AsString() : "other";
     host_ = m.Get("host").AsString(); method_ = m.Get("method").AsString(); mode_ = m.Get("mode").AsString();
     media_ = host_ == "googlevideo.com" || (host_.size() > 16 && host_.compare(host_.size() - 16, 16, ".googlevideo.com") == 0);
-    done_ = headers_done_ = chunked_ = has_length_ = chunk_end_ = false;
+    done_ = headers_done_ = chunked_ = has_length_ = chunk_end_ = address_failed_ = false;
+    addresses_.clear(); address_index_ = 0; address_tries_ = 0; tried_mask_ = 0; current_address_ = pp::NetAddress(); ++handshake_gen_;
     request_offset_ = remaining_ = chunk_remaining_ = received_ = chunk_state_ = 0;
     operation_ = reused_ ? WriteRequest : Handshake;
     response_.clear(); request_.clear(); output_.clear();
@@ -365,7 +412,7 @@ void Request::Prepare(const pp::VarDictionary& m) {
     if (length) { pp::VarArrayBuffer buffer(body); request_.append(static_cast<const char*>(buffer.Map()), length); buffer.Unmap(); }
 }
 Request::~Request() { if (owner_) owner_->ReleaseDns(dns_key(), id_); callbacks_.CancelAll(); socket_.Close(); if (gzip_) inflateEnd(&inflater_); mbedtls_ssl_free(&ssl_); }
-void Transport::ResolveDnsWaiters(const std::string& key, int id, const pp::NetAddress& address) {
+void Transport::ResolveDnsWaiters(const std::string& key, int id, const std::vector<pp::NetAddress>& addresses) {
     auto it = dns_owner_.find(key);
     if (it == dns_owner_.end() || it->second != id) return;
     dns_owner_.erase(it);
@@ -373,9 +420,10 @@ void Transport::ResolveDnsWaiters(const std::string& key, int id, const pp::NetA
     if (wit == dns_waiters_.end()) return;
     std::vector<int> waiters = std::move(wit->second);
     dns_waiters_.erase(wit);
+    size_t offset = 1;
     for (int wid : waiters) {
         auto rit = requests_.find(wid);
-        if (rit != requests_.end()) rit->second->OnSharedAddress(address);
+        if (rit != requests_.end()) rit->second->OnSharedAddresses(addresses, offset++);
     }
 }
 void Transport::ReleaseDns(const std::string& key, int id) {
@@ -405,34 +453,89 @@ void Request::StartDns() {
     auto callback = callbacks_.NewOptionalCallback(&Request::Resolved);
     CompleteIfSynchronous(resolver_.Resolve(host_.c_str(), port_, hint, callback), callback);
 }
-void Request::OnSharedAddress(const pp::NetAddress& address) {
-    if (done_) return;
-    Connect(address);
+void Request::OnSharedAddresses(const std::vector<pp::NetAddress>& addresses, size_t start_index) {
+    if (done_ || addresses.empty()) return;
+    addresses_ = addresses;
+    address_index_ = start_index % addresses_.size();
+    ConnectCurrent();
 }
 void Request::Begin() {
     if (request_.empty()) { Finish("Invalid HTTP request"); return; }
     pp::Module::Get()->core()->CallOnMainThread(120000, callbacks_.NewCallback(&Request::Timeout));
     if (reused_) { ReportTls(true); Drive(); return; }
-    pp::NetAddress cached = owner_->Address(Lower(host_) + ":" + Decimal(port_));
-    if (!cached.is_null()) { Connect(cached); return; }
+    if (owner_->Addresses(dns_key(), &addresses_, &address_index_)) { ConnectCurrent(); return; }
     if (owner_->ClaimOrWaitDns(dns_key(), id_)) StartDns();
 }
 void Request::Resolved(int32_t code) {
     if (code != PP_OK) { owner_->ReleaseDns(dns_key(), id_); FailCode("DNS", code); return; }
-    if (!resolver_.GetNetAddressCount()) { owner_->ReleaseDns(dns_key(), id_); Finish("DNS: no IPv4 address"); return; }
-    pp::NetAddress address = resolver_.GetNetAddress(0);
-    owner_->RememberAddress(Lower(host_) + ":" + Decimal(port_), address);
-    owner_->ResolveDnsWaiters(dns_key(), id_, address);
-    Connect(address);
+    const uint32_t count = std::min<uint32_t>(resolver_.GetNetAddressCount(), 16);
+    if (!count) { owner_->ReleaseDns(dns_key(), id_); Finish("DNS: no IPv4 address"); return; }
+    std::vector<pp::NetAddress> list;
+    list.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) list.push_back(resolver_.GetNetAddress(i));
+    owner_->RememberAddresses(dns_key(), list);
+    owner_->ResolveDnsWaiters(dns_key(), id_, list);
+    addresses_ = std::move(list);
+    address_index_ = 0;
+    ConnectCurrent();
 }
-void Request::Connect(const pp::NetAddress& address) {
+void Request::ConnectCurrent() {
+    if (done_ || addresses_.empty()) return;
+    const size_t idx = address_index_ % addresses_.size();
+    current_address_ = addresses_[idx];
+    address_failed_ = false;
+    if (idx < 16) tried_mask_ |= static_cast<uint16_t>(1u << idx);
+    ++address_tries_;
+    const int gen = ++handshake_gen_;
     SetPhase(TcpPhase);
     socket_ = pp::TCPSocket(owner_);
     auto callback = callbacks_.NewOptionalCallback(&Request::Connected);
-    CompleteIfSynchronous(socket_.Connect(address, callback), callback);
+    CompleteIfSynchronous(socket_.Connect(current_address_, callback), callback);
+    const size_t max_tries = std::min<size_t>(addresses_.size(), 4);
+    if (address_tries_ < max_tries)
+        pp::Module::Get()->core()->CallOnMainThread(2500, callbacks_.NewCallback(&Request::HandshakeTimeout, gen));
+}
+void Request::HandshakeTimeout(int32_t, int gen) {
+    if (done_ || operation_ != Handshake || reused_ || gen != handshake_gen_) return;
+    TryNextAddress();
+}
+bool Request::TryNextAddress() {
+    if (done_ || reused_ || operation_ != Handshake) return false;
+    if (!current_address_.is_null() && !address_failed_) {
+        address_failed_ = true;
+        owner_->AdvanceAddress(dns_key(), current_address_);
+    }
+    const size_t max_tries = std::min<size_t>(addresses_.size(), 4);
+    if (addresses_.size() <= 1 || address_tries_ >= max_tries) return false;
+    size_t next_idx = addresses_.size();
+    size_t preferred = 0;
+    if (owner_->CurrentAddressIndex(dns_key(), addresses_, &preferred) && preferred < 16 && !(tried_mask_ & (1u << preferred))) {
+        next_idx = preferred;
+    } else {
+        for (size_t step = 1; step <= addresses_.size(); ++step) {
+            const size_t cand = (address_index_ + step) % addresses_.size();
+            if (cand < 16 && !(tried_mask_ & (1u << cand))) { next_idx = cand; break; }
+        }
+    }
+    if (next_idx >= addresses_.size()) return false;
+    ++handshake_gen_;
+    callbacks_.CancelAll();
+    const double elapsed_ms = (pp::Module::Get()->core()->GetTimeTicks() - started_) * 1000.0;
+    const int32_t left_ms = std::max<int32_t>(1000, static_cast<int32_t>(120000.0 - elapsed_ms));
+    pp::Module::Get()->core()->CallOnMainThread(left_ms, callbacks_.NewCallback(&Request::Timeout));
+    socket_.Close();
+    mbedtls_ssl_free(&ssl_);
+    mbedtls_ssl_init(&ssl_);
+    write_pending_ = read_pending_ = flush_scheduled_ = read_ready_ = false;
+    read_result_ = read_call_ = read_size_ = 0;
+    wire_offset_ = incoming_offset_ = 0;
+    outgoing_.clear(); wire_queue_.clear();
+    address_index_ = next_idx;
+    ConnectCurrent();
+    return true;
 }
 void Request::Connected(int32_t code) {
-    if (code != PP_OK) { owner_->ForgetAddress(Lower(host_) + ":" + Decimal(port_)); FailCode("TCP", code); return; }
+    if (code != PP_OK) { FailCode("TCP", code); return; }
     SetPhase(TlsPhase);
     handshake_started_ = pp::Module::Get()->core()->GetTimeTicks();
     int r = mbedtls_ssl_setup(&ssl_, owner_->config(mode_));
@@ -511,12 +614,22 @@ void Request::Read(int32_t code) {
 }
 void Request::Timeout(int32_t) { Finish("timeout"); }
 void Request::FailCode(const char* label, int code) {
+    if (operation_ == Handshake && !reused_ &&
+        (strcmp(label, "TCP") == 0 || strcmp(label, "TCP read") == 0 || strcmp(label, "TCP write") == 0) &&
+        TryNextAddress()) return;
     // Connect failure or a reset during TLS cannot have sent an HTTP request.
     retryable_ = operation_ == Handshake && code == PP_ERROR_FAILED &&
         (strcmp(label, "TCP") == 0 || strcmp(label, "TCP read") == 0);
     Finish(std::string(label) + ": " + Decimal(code));
 }
-void Request::FailTls(int code) { char text[256]; mbedtls_strerror(code, text, sizeof(text)); Finish(text); }
+void Request::FailTls(int code) {
+    const bool transport_drop = code == MBEDTLS_ERR_SSL_CONN_EOF || code == MBEDTLS_ERR_NET_RECV_FAILED || code == MBEDTLS_ERR_NET_SEND_FAILED;
+    if (operation_ == Handshake && !reused_ && transport_drop) {
+        if (TryNextAddress()) return;
+        retryable_ = true;
+    }
+    char text[256]; mbedtls_strerror(code, text, sizeof(text)); Finish(text);
+}
 void Request::Flush() {
     if (output_.empty()) return;
     pp::VarArrayBuffer buffer(static_cast<uint32_t>(output_.size()));
@@ -545,6 +658,7 @@ bool Request::Body(const char* data, size_t length) {
     return true;
 }
 bool Request::Output(const char* data, size_t length) {
+    if (!length) return true;
     received_ += length;
     if (received_ > 64 * 1024 * 1024) { Finish("Response exceeds 64 MiB; use media ranges"); return false; }
     if (owner_->NativeBytes(id_, data, length)) return true;
@@ -555,6 +669,10 @@ bool Request::Output(const char* data, size_t length) {
 void Request::Finish(const std::string& error) {
     if (done_) return;
     const std::string final_error = error.empty() && gzip_ && !gzip_done_ ? "Truncated gzip response" : error;
+    if (!final_error.empty() && !reused_ && operation_ == Handshake && !current_address_.is_null() && !address_failed_) {
+        address_failed_ = true;
+        owner_->AdvanceAddress(dns_key(), current_address_);
+    }
     // Replaying an idle-socket GET/HEAD is safe; a POST that may have reached the server is never replayed.
     if (reused_ && !headers_done_ && !received_ && (method_ == "GET" || method_ == "HEAD") && !final_error.empty() && final_error != "abort" && final_error != "timeout") retryable_ = true;
     reusable_ = final_error.empty() && reusable_ && !read_pending_ && !write_pending_ && !flush_scheduled_ &&
@@ -623,6 +741,7 @@ bool Request::ParseHeaders(const std::string& h) {
     pp::VarDictionary m; m.Set("type", "headers"); m.Set("id", id_); m.Set("status", static_cast<int>(status));
     m.Set("statusText", Trim(h.substr(12, h.find("\r\n") - 12)));
     m.Set("headers", exposed_headers); if (diagnostics_) m.Set("diagnostic", Diagnostics()); owner_->Deliver(m);
+    if (done_) return false;
     if (empty) { Finish(""); return false; }
     return true;
 }
@@ -675,6 +794,8 @@ void Request::Drive() {
         if (operation_ == Handshake) {
             r = mbedtls_ssl_handshake(&ssl_);
             if (!r) {
+                ++handshake_gen_;
+                if (!current_address_.is_null()) owner_->MarkAddressHealthy(dns_key(), current_address_);
                 SetPhase(SendPhase); ReportTls(false);
                 if (mbedtls_ssl_get_version_number(&ssl_) == MBEDTLS_SSL_VERSION_TLS1_2) owner_->SaveSession(key(), &ssl_);
                 operation_ = WriteRequest; continue;

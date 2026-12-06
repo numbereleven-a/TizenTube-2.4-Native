@@ -59,3 +59,48 @@ test('worker uses prepared code without extraction and rebuilds a damaged cache'
     c.self.onmessage({data:{id:2,key:'player-b',prepared:{source:'broken',size:99},player:'public script',challenges:['two']}});assert.equal(extracted,1);assert.equal(messages[1].ok,true);assert.equal(c.unpackDecipher(messages[1].prepared),prepared);assert.equal(messages[1].values[0],'fixed-two');
     const unicode='Жёлтый 😀 '+prepared.repeat(1000);assert.equal(c.unpackDecipher(c.packDecipher(unicode)),unicode);
 });
+test('signatureCipher deciphers both sig and n without mutating formats on error, and rebuilds n-only cache',()=>{
+    const storage=new Map(),workers=[];
+    const localStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+    const c=vm.createContext({localStorage,setTimeout,clearTimeout,Worker:function(){workers.push(this);this.postMessage=m=>this.request=m;this.terminate=()=>this.terminated=true;}});
+    vm.runInContext(fs.readFileSync('app/decipher.js','utf8'),c);
+    // 1. signatureCipher with both s + n (custom sp=sig and default sp=signature)
+    const formats=[
+        {signatureCipher:'s=encSig1&sp=sig&url='+encodeURIComponent('https://media.example.test/v?n=encN1&x=1')},
+        {signatureCipher:'s=encSig2&url='+encodeURIComponent('https://media.example.test/a?n=encN1')}
+    ];
+    let err=null;
+    c.StreamDecipher.fix(formats,'script','player-s',e=>{err=e;});
+    assert.deepEqual(Array.from(workers[0].request.challenges),['encN1']);
+    assert.deepEqual(Array.from(workers[0].request.sigChallenges),['encSig1','encSig2']);
+    // Error does not mutate formats
+    workers[0].onmessage({data:{id:workers[0].request.id,ok:false,code:410}});
+    assert.ok(err);assert.equal(formats[0].url,undefined);
+    // Retry succeeds and builds final URLs
+    err=null;
+    c.StreamDecipher.fix(formats,'script','player-s',e=>{err=e;},999);
+    workers[1].onmessage({data:{id:workers[1].request.id,ok:true,values:['decN1'],sigValues:['decSig1','decSig2'],prepared:{source:'packed',size:16}}});
+    assert.equal(err,null);
+    assert.equal(formats[0].url,'https://media.example.test/v?n=decN1&x=1&sig=decSig1');
+    assert.equal(formats[1].url,'https://media.example.test/a?n=decN1&signature=decSig2');
+    // 2. Warm worker failure invalidates omega-decipher cache so retry sends prepared=''
+    assert.ok(storage.has('omega-decipher'));
+    c.StreamDecipher.fix([{url:'https://media.example.test/v?n=warm'}],'','player-s',e=>{err=e;});
+    assert.equal(workers.length,2); // reused warm worker
+    workers[1].onmessage({data:{id:workers[1].request.id,ok:false,code:420}});
+    assert.ok(err);assert.equal(storage.has('omega-decipher'),false);
+    c.StreamDecipher.fix([{url:'https://media.example.test/v?n=warm'}],'fresh-script','player-s',e=>{err=e;});
+    assert.equal(workers[2].request.prepared,'');assert.equal(workers[2].request.player,'fresh-script');
+    workers[2].onmessage({data:{id:workers[2].request.id,ok:true,values:['warm-ok'],sigValues:[]}});
+    assert.equal(err,null);
+    // 3. Worker rebuilds n-only cached program when sigChallenges are requested
+    let extracted=0;const messages=[];
+    const nOnly="_result.n=function(v){return 'n-'+v;};";
+    const both="_result.n=function(v){return 'n-'+v;};_result.sig=function(v){return 'sig-'+v;};";
+    const w=vm.createContext({self:{postMessage:m=>messages.push(m)},decipherPhase:1,jsc:()=>{extracted++;return{preprocessed_player:both,responses:[{type:'result'}]};}});
+    vm.runInContext(fs.readFileSync('scripts/decipher-worker.js','utf8'),w);
+    w.self.onmessage({data:{id:1,key:'p1',prepared:w.packDecipher(nOnly),player:'',challenges:['a'],sigChallenges:[]}});
+    assert.equal(extracted,0);assert.equal(messages[0].values[0],'n-a');
+    w.self.onmessage({data:{id:2,key:'p1',prepared:w.packDecipher(nOnly),player:'fresh',challenges:['a'],sigChallenges:['s1']}});
+    assert.equal(extracted,1);assert.equal(messages[1].ok,true);assert.equal(messages[1].sigValues[0],'sig-s1');
+});

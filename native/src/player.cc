@@ -102,13 +102,15 @@ struct NativePlayer::Track : public pp::ElementaryStreamListener_Samsung {
         // have been consumed yet, so the existing input is already at zero.
         if (live || (time == 0 && packets == 0 && seek_generation == 0 && !owner->seeking_)) { need = true; return; }
         pthread_mutex_lock(&mutex);
+        if (cancelled || !error.empty()) { pthread_mutex_unlock(&mutex); return; }
         if (segments.empty()) { error = "Stream has no seek index"; pthread_cond_broadcast(&changed); pthread_mutex_unlock(&mutex); return; }
         Segment s = segments.front();
         for (const auto& candidate : segments) { if (candidate.start_ms > time * 1000) break; s = candidate; }
+        if (s.offset >= length) { error = "Invalid seek offset"; pthread_cond_broadcast(&changed); pthread_mutex_unlock(&mutex); return; }
         seek_segment = s; ++seek_generation; seek_pending = true;
         discard_before_ms = static_cast<int64_t>(time * 1000);
         input.clear(); input_at = input_bytes = 0; queue.clear(); queued_bytes = 0;
-        ended = complete = false; error.clear();
+        ended = complete = false;
         pthread_cond_broadcast(&changed); pthread_mutex_unlock(&mutex);
         need = true;
     }
@@ -162,6 +164,7 @@ struct NativePlayer::Track : public pp::ElementaryStreamListener_Samsung {
                 if (ok && !samples.empty()) {
                     int64_t base = samples.front().dts_ms;
                     for (const auto& s : samples) base = std::min(base, std::min(s.pts_ms, s.dts_ms));
+                    base = std::max<int64_t>(0, base);
                     owner->live_base_ms_.store(base);
                 } else if (!ok) {
                     owner->live_base_ms_.store(0);
@@ -242,7 +245,7 @@ void NativePlayer::Stop() {
     player_ = pp::MediaPlayer_Samsung();
     source_.reset();
     for (auto& t : tracks_) t.reset();
-    attached_ = started_ = paused_ = eos_ = seeking_ = live_ = false; initialized_ = 0; live_base_ms_.store(-1);
+    attached_ = started_ = play_started_ = paused_ = eos_ = seeking_ = live_ = false; initialized_ = 0; live_base_ms_.store(-1);
 }
 void NativePlayer::Command(const pp::VarDictionary& m) {
     std::string command = m.Get("command").AsString();
@@ -254,23 +257,39 @@ void NativePlayer::Command(const pp::VarDictionary& m) {
     }
 #endif
     if (command == "open") {
-        pending_open_ = m; wants_open_ = true;
+        pending_open_ = m; wants_open_ = true; pending_paused_ = false;
         if (closing_) return;
         if (player_.is_null()) { wants_open_ = false; Open(m); } else Close();
         return;
     }
-    if (command == "stop") { wants_open_ = false; if (!closing_) Close(); return; }
-    if (!active_) return;
+    if (command == "stop") { wants_open_ = false; pending_paused_ = false; if (!closing_) Close(); return; }
+    if (!active_) {
+        if (closing_ && wants_open_ && (!m.Get("session").is_int() || !pending_open_.Get("session").is_int() || m.Get("session").AsInt() == pending_open_.Get("session").AsInt())) {
+            if (command == "pause") pending_paused_ = true;
+            else if (command == "resume") pending_paused_ = false;
+        }
+        return;
+    }
     if (m.Get("session").is_int() && m.Get("session").AsInt() != session_) return;
-    if (command == "pause") { paused_ = true; if (started_) { auto cb = callbacks_.NewCallback(&NativePlayer::Operation); cb.MayForce(player_.Pause(cb)); } Status("paused"); }
-    if (command == "resume") { paused_ = false; if (started_) { auto cb = callbacks_.NewCallback(&NativePlayer::Operation); cb.MayForce(player_.Play(cb)); } Status(started_ ? "playing" : "buffering"); }
+    if (command == "pause") {
+        if (paused_) { Status("paused"); return; }
+        paused_ = true;
+        if (play_started_) { auto cb = callbacks_.NewCallback(&NativePlayer::Operation); cb.MayForce(player_.Pause(cb)); }
+        Status("paused");
+    }
+    if (command == "resume") {
+        if (!paused_ && (!started_ || play_started_)) { Status(started_ ? "playing" : "buffering"); return; }
+        paused_ = false;
+        if (started_) { play_started_ = true; auto cb = callbacks_.NewCallback(&NativePlayer::Operation); cb.MayForce(player_.Play(cb)); }
+        Status(started_ ? "playing" : "buffering");
+    }
     if (command == "seek") {
         double target = m.Get("position").AsDouble();
         if (!attached_ || seeking_ || live_ || !std::isfinite(target) || target < 0 || target >= duration_) {
             if (!seeking_) Status("seek-complete");
             return;
         }
-        position_ = target; seeking_ = true;
+        position_ = target; seeking_ = true; eos_ = false;
         auto cb = callbacks_.NewCallback(&NativePlayer::SeekDone); cb.MayForce(player_.Seek(target, cb)); Status("seeking");
     }
 }
@@ -289,7 +308,8 @@ void NativePlayer::Closed(int32_t) {
     if (wants_open_) { pp::VarDictionary m = pending_open_; pending_open_ = pp::VarDictionary(); wants_open_ = false; Open(m); }
 }
 void NativePlayer::Open(const pp::VarDictionary& m) {
-    Stop(); session_ = m.Get("session").is_int() ? m.Get("session").AsInt() : 0; duration_ = m.Get("duration").AsDouble(); position_ = 0;
+    bool start_paused = pending_paused_; pending_paused_ = false;
+    Stop(); paused_ = start_paused; session_ = m.Get("session").is_int() ? m.Get("session").AsInt() : 0; duration_ = m.Get("duration").AsDouble(); position_ = 0;
     live_ = m.Get("live").is_bool() && m.Get("live").AsBool(); live_base_ms_.store(-1);
     user_agent_ = m.Get("userAgent").AsString(); mode_ = m.Get("mode").is_string() ? m.Get("mode").AsString() : "auto";
     player_ = pp::MediaPlayer_Samsung(instance_); source_.reset(new pp::ESDataSource_Samsung(instance_));
@@ -325,7 +345,7 @@ void NativePlayer::Open(const pp::VarDictionary& m) {
 }
 void NativePlayer::Fetch(Track& t) {
     t.redirect.clear();
-    t.request = next_id_--; t.busy = true; t.status = 0; t.range_received = 0; t.range_valid = false; t.segment_expected = 0;
+    t.request = next_id_--; t.busy = true; t.status = 0; t.range_received = 0; t.range_valid = false;
     t.last_data_at = pp::Module::Get()->core()->GetTimeTicks();
     pp::VarDictionary m; m.Set("type", "request"); m.Set("id", t.request);
     m.Set("port", 443); m.Set("method", "GET"); m.Set("mode", mode_);
@@ -367,6 +387,7 @@ void NativePlayer::TestHttpResponse(int32_t,int index,int id){
 #endif
 bool NativePlayer::Bytes(int id, const char* data, size_t size) {
     if (id >= 0) return false;
+    if (!size) return true;
     for (auto& t : tracks_) if (t && t->request == id) {
         if (t->seek_pending) return true;
         if (!t->range_valid) return true;
@@ -414,7 +435,7 @@ bool NativePlayer::Network(const pp::VarDictionary& m) {
                         bool small_probe = HeaderValue(headers, "content-length", len_str) && ParseUnsigned(len_str, clen) && clen <= 65536;
                         if (!small_probe) {
                             sync_seq = std::max<int64_t>(0, t->probed_head - 3);
-                            t->seq = sync_seq; t->head_resolved = true;
+                            t->seq = sync_seq; t->segment_expected = 0; t->head_resolved = true;
                             t->redirected = false; t->retries = 0; t->http_retries = 0; t->server_retries = 0; t->redirects = 0;
                             t->host = t->base_host; t->path = t->base_path;
                             abort_id = t->request; t->request = 0; t->busy = false;
@@ -428,14 +449,36 @@ bool NativePlayer::Network(const pp::VarDictionary& m) {
                     // Retry once on a fresh connection.
                 } else if (t->status == 404 || t->status == 204) {
                     // Live edge wait for next produced segment.
-                } else if ((t->status == 200 && t->segment_received == 0) || (t->status == 206 && t->segment_received > 0)) {
+                } else if (t->status == 200 && t->segment_received == 0) {
                     std::string len_str; uint64_t clen = 0;
                     if (HeaderValue(headers, "content-length", len_str)) {
-                        if (!ParseUnsigned(len_str, clen) || clen > 32 * 1024 * 1024 - t->segment_received) t->error = "Invalid media chunk length";
-                        else if (!t->segment_expected) t->segment_expected = t->segment_received + clen;
-                        else if (t->segment_received + clen != t->segment_expected) t->error = "Invalid media chunk length";
+                        if (!ParseUnsigned(len_str, clen) || clen > 32 * 1024 * 1024) t->error = "Invalid media chunk length";
+                        else t->segment_expected = clen;
                     }
                     if (t->error.empty()) t->range_valid = true;
+                } else if (t->status == 206 && t->segment_received > 0) {
+                    std::string cr; uint64_t start = 0, end = 0, total = 0;
+                    bool cr_ok = HeaderValue(headers, "content-range", cr) && cr.compare(0, 6, "bytes ") == 0;
+                    if (cr_ok) {
+                        size_t dash = cr.find('-', 6), slash = dash == std::string::npos ? std::string::npos : cr.find('/', dash + 1);
+                        cr_ok = dash != std::string::npos && slash != std::string::npos &&
+                                ParseUnsigned(cr.substr(6, dash - 6), start) &&
+                                ParseUnsigned(cr.substr(dash + 1, slash - dash - 1), end) &&
+                                ParseUnsigned(cr.substr(slash + 1), total);
+                    }
+                    if (!cr_ok || start != t->segment_received || end < start || total > 32 * 1024 * 1024 ||
+                        end >= total || (t->segment_expected && total != t->segment_expected)) {
+                        t->error = "Invalid media byte range";
+                    } else {
+                        if (!t->segment_expected) t->segment_expected = total;
+                        std::string len_str; uint64_t clen = 0;
+                        if (HeaderValue(headers, "content-length", len_str) &&
+                            (!ParseUnsigned(len_str, clen) || clen != end - start + 1)) {
+                            t->error = "Invalid media chunk length";
+                        } else {
+                            t->range_valid = true;
+                        }
+                    }
                 } else {
                     t->error = "Media HTTP " + Number(t->status);
                 }
@@ -485,7 +528,7 @@ bool NativePlayer::Network(const pp::VarDictionary& m) {
                     MediaRedirect(t->redirect, t->host, t->path); t->url = t->redirect; t->redirect.clear(); t->redirected = true; t->retries = 0;
                 } else if (t->error.empty() && t->probed_head >= 0) {
                     sync_seq = std::max<int64_t>(0, t->probed_head - 3);
-                    t->seq = sync_seq; t->head_resolved = true;
+                    t->seq = sync_seq; t->segment_expected = 0; t->head_resolved = true;
                     t->redirected = false; t->retries = 0; t->http_retries = 0; t->server_retries = 0; t->redirects = 0;
                 } else if (t->error.empty()) {
                     t->error = "Missing live head sequence";
@@ -505,12 +548,12 @@ bool NativePlayer::Network(const pp::VarDictionary& m) {
                     t->redirected = false; t->redirects = 0;
                     if (++t->retries > 10) t->error = "Media HTTP " + Number(t->status ? t->status : 204);
                     t->retry_at = pp::Module::Get()->core()->GetTimeTicks() + 1.0;
-                } else if (t->error.empty() && t->segment_expected && t->segment_received < t->segment_expected) {
+                } else if (t->error.empty() && ((t->segment_expected && t->segment_received < t->segment_expected) || t->range_received == 0)) {
                     t->redirected = false;
                     if (++t->retries > 5) t->error = "Media network failed";
                     t->retry_at = pp::Module::Get()->core()->GetTimeTicks() + 0.5;
                 } else {
-                    ++t->seq; t->segment_received = 0; t->redirected = false; t->retries = 0; t->http_retries = 0; t->redirects = 0;
+                    ++t->seq; t->segment_received = 0; t->segment_expected = 0; t->redirected = false; t->retries = 0; t->http_retries = 0; t->redirects = 0;
                 }
             } else {
                 if(t->status==403 && t->http_retries==0 && t->range_received==0){
@@ -573,7 +616,7 @@ void NativePlayer::Pump(int32_t) {
         if (config) Configure(t);
         AppendNext(i);
     }
-    if (attached_ && drained && !eos_) { eos_ = true; auto cb = callbacks_.NewCallback(&NativePlayer::Operation); cb.MayForce(source_->SetEndOfStream(cb)); }
+    if (attached_ && !seeking_ && drained && !eos_) { eos_ = true; auto cb = callbacks_.NewCallback(&NativePlayer::Operation); cb.MayForce(source_->SetEndOfStream(cb)); }
     if (!started_ && pp::Module::Get()->core()->GetTimeTicks() >= next_report_) {
         next_report_ = pp::Module::Get()->core()->GetTimeTicks() + 2; Status(attached_ ? "buffering" : "loading");
     }
@@ -592,14 +635,15 @@ void NativePlayer::AppendNext(int index) {
             pthread_mutex_unlock(&t.mutex);
             break;
         }
-        if (index == 0 && !live_ && started_ && !seeking_ && t.queue.front().pts_ms < (position_ - 1.5) * 1000) {
+        if (index == 0 && !live_ && started_ && !seeking_ &&
+            t.queue.front().pts_ms >= t.discard_before_ms &&
+            t.queue.front().pts_ms < (position_ - 1.5) * 1000) {
             size_t best_key = 0;
             bool found_key = false;
             int64_t target_ms = static_cast<int64_t>((position_ - 0.25) * 1000);
             for (size_t k = 0; k < t.queue.size(); ++k) {
                 if (t.queue[k].key) {
                     if (t.queue[k].pts_ms <= target_ms) { best_key = k; found_key = true; }
-                    else if (!found_key) { best_key = k; found_key = true; break; }
                     else break;
                 }
             }
@@ -620,7 +664,7 @@ void NativePlayer::AppendNext(int index) {
         auto cb = callbacks_.NewCallback(&NativePlayer::Appended, index);
         int32_t res = t.stream->AppendPacket(p, cb);
         if (res == PP_OK_COMPLETIONPENDING) break;
-        cb.MayForce(res);
+        cb.Run(res);
     }
     if (active_ && tracks_[index]) tracks_[index]->appending = false;
 }
@@ -682,7 +726,7 @@ void NativePlayer::Appended(int32_t code, int index) {
     if (code == PP_OK && t.need && !t.appending) AppendNext(index);
 }
 void NativePlayer::Operation(int32_t code) { if (code != PP_OK) { Status("operation-error", code); Stop(); } }
-void NativePlayer::SeekDone(int32_t code) { if (code != PP_OK) Operation(code); else { eos_ = false; seeking_ = false; Status("seek-complete"); } }
+void NativePlayer::SeekDone(int32_t code) { if (code != PP_OK) Operation(code); else { seeking_ = false; Status("seek-complete"); } }
 void NativePlayer::OnTimeUpdate(PP_TimeTicks time) { if (!active_ || seeking_) return; position_ = time; Status(paused_ ? "paused" : "playing"); }
 void NativePlayer::OnEnded() { if (active_) Status("ended"); }
 void NativePlayer::OnError(PP_MediaPlayerError code) { if (!active_) return; Status("decoder-error", code); Stop(); }
@@ -692,5 +736,6 @@ void NativePlayer::OnBufferingComplete() {
     if (!active_ || started_) return;
     started_ = true;
     if (paused_) { Status("paused"); return; }
+    play_started_ = true;
     auto cb = callbacks_.NewCallback(&NativePlayer::Operation); cb.MayForce(player_.Play(cb)); Status("playing");
 }

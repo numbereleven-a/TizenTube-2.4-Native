@@ -106,3 +106,27 @@ test('device login through NativeNet handles 428 authorization_pending and 403 s
     respond(200,JSON.stringify({access_token:'synthetic-access',refresh_token:'synthetic-refresh',expires_in:3600}));
     assert.equal(events.length,2);assert.equal(events[1].kind,'success');assert.equal(c.Auth.signedIn(),true);
 });
+test('adding a second account without refresh_token does not leave account 1 token in omega-account across restart',()=>{
+    const requests=[],storage=new Map();
+    const localStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+    const mk=()=>vm.createContext({NativeNet:{request:(url,options,cb)=>requests.push({url,options,cb})},localStorage,setTimeout:fn=>{fn();return 1;},clearTimeout(){}});
+    let c=mk();vm.runInContext(fs.readFileSync('app/account.js','utf8'),c);
+    c.Auth.start(()=>{});
+    requests.shift().cb(null,'<script id="base-js" src="/s/player/x/base.js"></script>',200);
+    requests.shift().cb(null,'clientId:"cid",secret:"csec"',200);
+    requests.shift().cb(null,JSON.stringify({device_code:'d1',user_code:'U1',verification_url:'https://www.google.com/device',interval:5}),200);
+    requests.shift().cb(null,JSON.stringify({access_token:'a1',refresh_token:'R1',expires_in:3600}),200);
+    assert.equal(c.Auth.accounts().length,1);
+    // Add account 2 where Google omits refresh_token
+    c.Auth.start(()=>{});
+    requests.shift().cb(null,JSON.stringify({device_code:'d2',user_code:'U2',verification_url:'https://www.google.com/device',interval:5}),200);
+    requests.shift().cb(null,JSON.stringify({access_token:'a2',expires_in:3600}),200);
+    assert.equal(storage.has('omega-account'),false);
+    assert.equal(c.Auth.accounts().length,1);
+    // Restart: account 1 remains intact in accounts list, active session is not hijacked
+    c=mk();vm.runInContext(fs.readFileSync('app/account.js','utf8'),c);
+    assert.equal(c.Auth.signedIn(),false);
+    assert.equal(c.Auth.accounts().length,1);
+    assert.equal(c.Auth.select(c.Auth.accounts()[0].key),true);
+    assert.equal(c.Auth.signedIn(),true);
+});

@@ -282,6 +282,7 @@ void WebmReader::parse_cues(const std::vector<uint8_t>& cues) {
             }
         });
         if (!have_position || (track && track != track_.track_number)) return;
+        if (position > UINT64_MAX - segment_data_) return;
         int64_t ms = static_cast<int64_t>(time * timecode_scale_ / 1000000);
         segments_.push_back({segment_data_ + position, ms, 0});
     });

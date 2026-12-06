@@ -36,7 +36,13 @@
         p.callback(error, text, p.status, p.headers);
     }
     root.NativeNet = {
-        attach: function (element) { module = element; },
+        attach: function (element) {
+            module = element;
+            if (!module) {
+                var ids = Object.keys(pending), i;
+                for (i = 0; i < ids.length; i++) finish(ids[i], 'Нативный модуль недоступен');
+            }
+        },
         request: function (url, options, callback) {
             options = options || {};
             if (!module) { callback('Нативный модуль недоступен'); return function () {}; }
@@ -80,9 +86,9 @@
                     (p.endpoint === 'player' || p.endpoint === 'search' || p.endpoint === 'next' ||
                     (p.endpoint === 'browse' && p.request.path.indexOf('/edit_playlist') < 0));
                 var readOnlyPostFailed = readOnlyPost && m.error === 'TCP read: -2';
-                var tlsHandshakeDrop = p.request.host === 'www.youtube.com' &&
-                    m.error === 'TCP read: -2' && m.stage === 'tls' && m.sent === 0;
-                var retryLimit = tlsHandshakeDrop && (p.request.method === 'GET' || readOnlyPost) ? 4 : 1;
+                var tlsHandshakeDrop = m.error === 'TCP read: -2' && m.stage === 'tls' && m.sent === 0 &&
+                    (p.request.method === 'GET' || readOnlyPost);
+                var retryLimit = tlsHandshakeDrop ? 4 : 1;
                 if ((m.retryable || readOnlyPostFailed) && p.retried < retryLimit && !p.status && !p.size) {
                     delete pending[m.id]; clearTimeout(p.timer); var id=next++;
                     p.retried++;p.currentId=id;p.request.id=id;p.request.freshConnection=true;pending[id]=p;

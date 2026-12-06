@@ -168,7 +168,7 @@ void Fmp4Reader::parse_sidx(const std::vector<uint8_t>& sidx, uint64_t sidx_end)
     uint64_t first_offset = version == 0 ? c.u32() : c.u64();
     c.skip(2);
     uint16_t count = c.u16();
-    if (timescale == 0) return;
+    if (timescale == 0 || first_offset > UINT64_MAX - sidx_end) return;
     uint64_t offset = sidx_end + first_offset;
     uint64_t time = earliest;
     for (uint16_t i = 0; i < count && c.has(12); ++i) {
@@ -179,8 +179,14 @@ void Fmp4Reader::parse_sidx(const std::vector<uint8_t>& sidx, uint64_t sidx_end)
                             ? track_.media_time
                             : track_.media_time * static_cast<int64_t>(timescale) / static_cast<int64_t>(track_.timescale);
         int64_t start_ticks = static_cast<int64_t>(time) - shift;
-        uint64_t dts = timescale == track_.timescale ? time : time * track_.timescale / timescale;
-        segments_.push_back({offset, std::max<int64_t>(start_ticks, 0) * 1000 / timescale, dts});
+        uint64_t st = static_cast<uint64_t>(std::max<int64_t>(start_ticks, 0));
+        int64_t start_ms = static_cast<int64_t>((st / timescale) * 1000 + (st % timescale) * 1000 / timescale);
+        uint64_t dts_ticks = time - earliest;
+        uint64_t dts = timescale == track_.timescale
+                           ? dts_ticks
+                           : (dts_ticks / timescale) * track_.timescale + (dts_ticks % timescale) * track_.timescale / timescale;
+        segments_.push_back({offset, start_ms, dts});
+        if (size > UINT64_MAX - offset || duration > UINT64_MAX - time) break;
         offset += size;
         time += duration;
     }

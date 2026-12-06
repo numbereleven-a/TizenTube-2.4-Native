@@ -13,7 +13,7 @@
         {id:'account',title:'Аккаунт',icon:'person'}, {id:'settings',title:'Настройки',icon:'settings'}
     ];
     var active='home',selected=1,railFocus=false,ready=false,serial=0,lastFocus=null,continuation='',busy=false,autoFailed=false,deferredItems=[],searchQuery='',searchFilter='',emptyRetry=false;
-    var thumbTimer=null,holdTimer=null,suppressClick=false,cardMenuCard=null;
+    var thumbTimer=null,holdTimer=null,holdTarget=null,suppressClick=false,menuAwaitKeyup=false,cardMenuCard=null,authDirty=false,connectRetry=null;
     var DIRECT_IMG_TIMEOUT=3000,MAX_NATIVE_IMAGES=3,nativeImageHosts={},nativeImageQueue=[],nativeImageActive=0,lastImageTls='';
     var channelSection=null, channelBack=null;
     var profileSerial=0;
@@ -47,12 +47,12 @@
         var images=el('results').querySelectorAll('img');
         for(var i=0;i<images.length;i++)releaseImage(images[i],true);
     }
-    function failImage(image){
+    function failImage(image,permanent){
         clearImageTimer(image);
         image.onload=null;image.onerror=null;
         if(image._fallbackSrc){
-            var fallback=image._fallbackSrc;image._fallbackSrc='';
-            image.setAttribute('data-src',fallback);
+            var fallback=image._fallbackSrc;
+            if(permanent){image._fallbackSrc='';image.setAttribute('data-src',fallback);}
             image._imgState='done';
             image.src=fallback;
         }else{
@@ -108,16 +108,16 @@
         };
         function fetchUrl(target,redirects){
             var settled=false;
-            var cancel=root.NativeNet.request(target,{headers:{},binary:true,quiet:true,timeout:12000},function(error,body,status,headers){
+            var cancel=root.NativeNet.request(target,{headers:{},binary:true,quiet:true,timeout:15000},function(error,body,status,headers){
                 settled=true;activeCancel=null;
                 if(image._imgReq!==token||el('home').hidden||!el('results').contains(image)){finishSlot();return;}
                 if(status>=300&&status<400&&redirects<2){
                     var loc=(/^location:\s*([^\r\n]+)/mi.exec(headers||'')||[])[1];
                     if(loc&&/^https:\/\//i.test(loc)){fetchUrl(loc,redirects+1);return;}
                 }
-                if(error||!body||!body.byteLength){finishSlot();failImage(image);return;}
+                if(error||!body||!body.byteLength){finishSlot();failImage(image,status>=400&&status<500);return;}
                 var ct=(/^content-type:\s*([^\r\n;]+)/mi.exec(headers||'')||[])[1]||'image/jpeg';
-                if(!/^image\//i.test(ct)){finishSlot();failImage(image);return;}
+                if(!/^image\//i.test(ct)){finishSlot();failImage(image,true);return;}
                 var blobUrl='';
                 try{blobUrl=imageUrlApi().createObjectURL(new root.Blob([new Uint8Array(body)],{type:ct}));}catch(e){}
                 finishSlot();
@@ -177,10 +177,11 @@
     function status(s){var node=el('status');node.className='';node.textContent=s;}
     function focus(node){if(!node)return;node.focus();if(node.className.indexOf('card')>=0){var row=node.parentNode;if(row.className==='video-row'){var left=node.offsetLeft-row.offsetLeft;if(left<row.scrollLeft || left+node.offsetWidth>row.scrollLeft+row.clientWidth)row.scrollLeft=Math.max(0,left-40);}if(node.scrollIntoViewIfNeeded)node.scrollIntoViewIfNeeded(false);paginate(node);}thumbnails();}
     function rail(value){railFocus=value;el('rail').className=value?'expanded':'';if(value)focus(el('nav-'+sections[selected].id));}
-    function reset(){serial++;busy=false;autoFailed=false;emptyRetry=false;continuation='';deferredItems=[];clearImages();el('results').textContent='';el('more').hidden=true;el('feed-loading').hidden=true;el('empty-login').textContent='Аккаунт';}
+    function cancelHold(){if(holdTimer){clearTimeout(holdTimer);holdTimer=null;}holdTarget=null;}
+    function reset(){serial++;busy=false;autoFailed=false;emptyRetry=false;continuation='';deferredItems=[];cancelHold();clearImages();el('results').textContent='';el('more').hidden=true;el('feed-loading').hidden=true;el('empty-login').textContent='Аккаунт';}
     function pagedGrid(){return (active==='search'&&!!searchQuery)||(active!=='home'&&!!current().feed);}
     function closeCardMenu(){
-        clearTimeout(holdTimer);holdTimer=null;suppressClick=false;
+        cancelHold();suppressClick=false;menuAwaitKeyup=false;
         el('card-menu').hidden=true;
         var target=cardMenuCard;cardMenuCard=null;
         if(target&&document.documentElement.contains(target))focus(target);
@@ -188,7 +189,7 @@
     function openCardMenu(cardEl){
         var item=cardEl&&cardEl._item;
         if(!item||item.isChannel)return;
-        clearTimeout(holdTimer);holdTimer=null;
+        cancelHold();
         cardMenuCard=cardEl;
         var host=el('card-menu');host.textContent='';host.hidden=false;
         function add(label,action){var b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=action;host.appendChild(b);return b;}
@@ -208,7 +209,7 @@
                         else if(idx>=0)parent.children.splice(idx,1);
                         var remaining=el('results').querySelectorAll('.card');
                         if(remaining.length)focus(remaining[Math.min(idx,remaining.length-1)]);
-                        else{el('empty').hidden=false;el('empty-text').textContent='Здесь пока нет видео';}
+                        else{el('empty').hidden=false;el('empty-text').textContent='Здесь пока нет видео';focus(el('empty-login'));}
                     }
                 });
             });
@@ -254,7 +255,8 @@
     }
     function load(append,automatic){
         if(active==='home' && root.playerSettings && playerSettings.recommendations===false){busy=false;status('Рекомендации отключены на этом устройстве');return;}
-        if(!ready || busy)return;var section=current(),request=++serial,previousCount=el('results').querySelectorAll('.card').length;busy=true;if(!automatic)autoFailed=false;el('more').hidden=true;el('feed-loading').hidden=!append;status('Загрузка…');
+        if(!ready){if(connectRetry)connectRetry();return;}
+        if(busy)return;var section=current(),request=++serial,previousCount=el('results').querySelectorAll('.card').length;busy=true;if(!automatic)autoFailed=false;el('more').hidden=true;el('feed-loading').hidden=!append;status('Загрузка…');
         if(!append)el('empty').hidden=true;
         function done(error,page){if(request!==serial)return;busy=false;el('feed-loading').hidden=true;if(error){status(error);if(append){autoFailed=true;el('more').textContent='Повторить загрузку';el('more').hidden=false;return;}el('empty').hidden=false;emptyRetry=Auth.signedIn()||active==='search';el('empty-text').textContent=emptyRetry?'Не удалось загрузить видео':'Войдите, чтобы видеть рекомендации и видео ваших подписок';el('empty-login').textContent=emptyRetry?'Повторить загрузку':'Аккаунт';if(!railFocus)focus(el('empty-login'));return;}emptyRetry=false;el('empty-login').textContent='Аккаунт';renderPage(page,append);var cards=el('results').querySelectorAll('.card');if(deferredItems.length&&!cards.length&&continuation){load(true,true);return;}if(!railFocus&&(!automatic||previousCount===0||document.activeElement===el('more'))){focus(cards[append?previousCount:0]||(append?cards[cards.length-1]:null)||el('empty-login'));}}
         if(active==='channel')YouTube.channel(section.feed,append?continuation:'',done);
@@ -285,6 +287,7 @@
         var signed=Auth.signedIn(),request=++serial;el('signed-out').hidden=signed;el('signed-in').hidden=!signed;el('qr-view').hidden=true;el('login-start').hidden=false;
         if(!signed){el('account-name').textContent='';el('account-handle').textContent='';}
         el('account-status').textContent=signed?'Вход выполнен':'Войдите в свой аккаунт YouTube';
+        if(active==='account'&&!railFocus&&!el('home').hidden)focus(signed?el('account-subscriptions'):el('login-start'));
         if(signed)YouTube.account(function(error,profile){if(active!=='account'||request!==serial||!Auth.signedIn())return;if(!error&&Auth.profile)Auth.profile(profile);el('account-name').textContent=error?'Ваш аккаунт YouTube':profile.name;el('account-handle').textContent=error?'':profile.handle;});
     }
     function syncHomeChips(chosenIndex){
@@ -328,17 +331,28 @@
     el('login-start').onclick=startLogin;el('login-cancel').onclick=function(){Auth.cancel();clearLogin();account();focus(el('login-start'));};
     el('logout').onclick=function(){Auth.signOut();};el('account-subscriptions').onclick=function(){select('subscriptions');};
     el('my-channels').onclick=function(){select('channels');};
-    el('empty-login').onclick=function(){if(emptyRetry)load(false);else select('account');};el('more').onclick=function(){load(true);};
+    el('empty-login').onclick=function(){if(!ready&&connectRetry)connectRetry();else if(emptyRetry)load(false);else select('account');};el('more').onclick=function(){load(true);};
     el('top-search').onclick=function(){select('search');};el('top-account').onclick=function(){select('account');};
     el('content').onscroll=function(){clearTimeout(thumbTimer);thumbTimer=setTimeout(thumbnails,80);};
     ['Все','Музыка','Видеоигры','Новости','Наука и технологии','Документальные фильмы'].forEach(function(title,index){var b=document.createElement('button');b.textContent=title;b.type='button';b.className='chip'+(!index?' chosen':'');
         b.onclick=function(){if(!index){select('home',false,true);}else{reset();var request=serial,query=root.I18n?I18n.text(title):title;busy=true;status('Загрузка…');YouTube.search(query,function(error,items){if(request!==serial)return;busy=false;status(error||'');if(!error)render(items,false);});}syncHomeChips(index);};el('categories').appendChild(b);});
     searchFilters.forEach(function(filter,index){var b=document.createElement('button');b.textContent=filter.label;b.type='button';b.className='chip'+(!index?' chosen':'');
         b.onclick=function(){searchFilter=filter.params;syncSearchFilterChips();if(!searchQuery)return;reset();panels();load(false);};el('search-filters').appendChild(b);});
-    if(typeof document.addEventListener==='function')document.addEventListener('keyup',function(e){if(e.keyCode===13){if(holdTimer){clearTimeout(holdTimer);holdTimer=null;}if(suppressClick)setTimeout(function(){suppressClick=false;},0);}});
-    Auth.onchange=function(){clearLogin();profile();el('top-account').className=Auth.signedIn()?'signed':'';if(el('home').hidden)return;if(active==='account')account();else select('home',true);};
+    if(typeof document.addEventListener==='function')document.addEventListener('keyup',function(e){
+        if(e.keyCode===13){
+            menuAwaitKeyup=false;
+            if(holdTimer){
+                var shortTarget=holdTarget;
+                cancelHold();
+                if(shortTarget&&!el('home').hidden&&el('card-menu').hidden&&document.activeElement===shortTarget&&shortTarget.onclick)shortTarget.onclick();
+            }
+            if(suppressClick)setTimeout(function(){suppressClick=false;},0);
+        }
+    });
+    Auth.onchange=function(){clearLogin();profile();el('top-account').className=Auth.signedIn()?'signed':'';if(el('home').hidden){authDirty=true;return;}authDirty=false;if(active==='account')account();else select('home',true);};
     root.Shell={
-        ready:function(){ready=true;profile();el('top-account').className=Auth.signedIn()?'signed':'';select(active,true);rail(true);},
+        ready:function(){ready=true;connectRetry=null;authDirty=false;profile();el('top-account').className=Auth.signedIn()?'signed':'';select(active,true);rail(true);},
+        connectError:function(retry){connectRetry=retry;if(active==='settings'||active==='account'||el('home').hidden)return;el('empty').hidden=false;el('empty-text').textContent='Не удалось подключиться';el('empty-login').textContent='Повторить загрузку';if(!railFocus)focus(el('empty-login'));},
         select:select,
         channel:function(id,title){if(active!=='channel')channelBack={id:active,query:searchQuery,filter:searchFilter};channelSection={id:'channel',title:title||'Канал',feed:id};active='channel';reset();panels();rail(false);load(false);},
         searchGeneration:function(){return active==='search'?serial:null;},
@@ -346,8 +360,8 @@
         search:function(query,filter){active='search';searchQuery=query;searchFilter=filter||'';syncSearchFilterChips();reset();panels();rail(false);load(false);},
         searching:function(){searchQuery='';searchFilter='';syncSearchFilterChips();active='search';reset();panels();},
         results:function(items){render(items,false);focus(el('results').querySelector('button'));},
-        remember:function(){lastFocus=document.activeElement;clearImages();},
-        restore:function(){if(lastFocus && document.documentElement.contains(lastFocus))focus(lastFocus);else rail(true);},
+        remember:function(){lastFocus=document.activeElement;cancelHold();clearImages();},
+        restore:function(){if(authDirty){authDirty=false;if(active==='account')account();else select('home',true,true);return;}if(lastFocus && document.documentElement.contains(lastFocus))focus(lastFocus);else rail(true);},
         back:function(){if(!el('card-menu').hidden){closeCardMenu();return true;}if(active==='channel'){var previous=channelBack;channelBack=null;if(previous&&previous.query)root.Shell.search(previous.query,previous.filter);else select(previous?previous.id:'home');return true;}if(active==='channels'){select('subscriptions');focus(el('my-channels'));return true;}if(!railFocus){if(active==='account'){Auth.cancel();clearLogin();account();}rail(true);return true;}return false;},
         key:function(e){
             var key=e.keyCode,target=document.activeElement,index,next,items,row;
@@ -355,17 +369,24 @@
                 e.preventDefault();
                 if(key===10009||key===27){closeCardMenu();return true;}
                 items=el('card-menu').children;index=Array.prototype.indexOf.call(items,target);
-                if(key===13){if(index>=0&&items[index].onclick)items[index].onclick();return true;}
+                if(key===13){if(!e.repeat&&!menuAwaitKeyup&&index>=0&&items[index].onclick)items[index].onclick();return true;}
                 if(key>=37&&key<=40&&items.length){focus(items[Math.max(0,Math.min(items.length-1,index+(key===37||key===38?-1:1)))]);return true;}
                 return true;
             }
-            if(holdTimer&&key!==13){clearTimeout(holdTimer);holdTimer=null;}
+            if(holdTimer&&key!==13)cancelHold();
             if(target&&target.className&&target.className.indexOf('card')>=0&&target._item&&!target._item.isChannel){
                 if(key===457||key===405||key===93){e.preventDefault();openCardMenu(target);return true;}
-                if(key===13&&!e.repeat&&!holdTimer&&typeof document.addEventListener==='function'){
-                    var cardTarget=target;
-                    holdTimer=setTimeout(function(){holdTimer=null;suppressClick=true;openCardMenu(cardTarget);},550);
-                    return false;
+                if(key===13&&typeof document.addEventListener==='function'){
+                    e.preventDefault();
+                    if(!e.repeat&&!holdTimer){
+                        var cardTarget=target;holdTarget=cardTarget;
+                        holdTimer=setTimeout(function(){
+                            holdTimer=null;holdTarget=null;
+                            if(el('home').hidden||document.activeElement!==cardTarget)return;
+                            suppressClick=true;menuAwaitKeyup=true;openCardMenu(cardTarget);
+                        },550);
+                    }
+                    return true;
                 }
             }
             if(railFocus){
@@ -393,6 +414,7 @@
             if(active==='account'){
                 items=Array.prototype.slice.call(el('account-panel').querySelectorAll('button')).filter(function(b){return b.offsetWidth>0;});index=items.indexOf(target);
                 if(index>=0){next=index+(key===37 || key===38?-1:1);if(next<0)rail(true);else if(next<items.length)focus(items[next]);e.preventDefault();return true;}
+                if(items.length&&key!==37){focus(items[0]);e.preventDefault();return true;}
             }
             if(target.className.indexOf('chip')>=0){items=Array.prototype.slice.call(target.parentNode.children);index=items.indexOf(target);if(key===37 && index===0)rail(true);else if(key===37 || key===39)focus(items[Math.max(0,Math.min(items.length-1,index+(key===37?-1:1)))]);else if(key===40)focus(el('results').querySelector('.card')||(!el('empty').hidden?el('empty-login'):null));else focus(target.parentNode===el('search-filters')?el('query'):el('top-search'));e.preventDefault();return true;}
             if(target.className.indexOf('card')>=0){

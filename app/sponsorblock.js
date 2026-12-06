@@ -1,13 +1,13 @@
 (function (root) {
     'use strict';
-    function SponsorBlock(seek) { this.seek = seek; this.reset(); }
-    SponsorBlock.prototype.reset = function () { this.segments = []; this.waiting = null; this.waitingFrom = null; this.enabled = true; };
+    function SponsorBlock(seek) { this.seek = seek; this.loadSerial = 0; this.reset(); }
+    SponsorBlock.prototype.reset = function () { this.loadSerial++; this.segments = []; this.waiting = null; this.waitingFrom = null; this.enabled = true; };
     SponsorBlock.prototype.load = function (id, generation, current, cb) {
-        var self = this, categories = this.categories || ['sponsor','selfpromo','interaction'];
+        var self = this, reqSerial = ++this.loadSerial, categories = this.categories || ['sponsor','selfpromo','interaction'];
         if(!categories.length){self.segments=[];cb(null,0);return;}
         NativeNet.request('https://sponsor.ajay.app/api/skipSegments?videoID=' + encodeURIComponent(id) + '&categories=' + encodeURIComponent(JSON.stringify(categories)), {headers:{}}, function (error, body, status) {
-            if (generation !== current()) return;
-            if (status === 404) { cb(null, 0); return; }
+            if (generation !== current() || reqSerial !== self.loadSerial || !self.enabled) return;
+            if (status === 404) { self.segments = []; cb(null, 0); return; }
             if (error) { cb('SponsorBlock недоступен'); return; }
             try {
                 self.segments = JSON.parse(body).filter(function (s) {
@@ -32,7 +32,7 @@
         if (this.waiting !== null) {
             if (this.waitingFrom !== null && position < this.waitingFrom - 1) {
                 this.waiting = null; this.waitingFrom = null;
-            } else if (position < this.waiting - 0.75) {
+            } else if (position < this.waiting - 0.15) {
                 return;
             } else {
                 this.waiting = null; this.waitingFrom = null;

@@ -16,29 +16,37 @@ function unpackDecipher(cache){
     }
     out.push(chunk);if(count!==cache.size)throw new Error('Incomplete prepared program');return decodeURIComponent(escape(out.join('')));
 }
-function compileDecipher(source){var functions={n:null,sig:null};Function('_result',source)(functions);if(typeof functions.n!=='function')throw new Error('Missing transform');return functions;}
+function compileDecipher(source,needSig){var functions={n:null,sig:null};Function('_result',source)(functions);if(typeof functions.n!=='function')throw new Error('Missing transform');if(needSig&&typeof functions.sig!=='function')throw new Error('Missing sig transform');return functions;}
 self.onmessage = function (event) {
-    var request = event.data, phase=1,prepared='';
+    var request = event.data, phase=1,prepared='',challenges=request.challenges||[],sigChallenges=request.sigChallenges||[],needSig=sigChallenges.length>0;
     try {
-        if (request.key !== decipherKey) {
+        if (request.key !== decipherKey || !decipherFunctions || (needSig && typeof decipherFunctions.sig !== 'function')) {
             var functions=null;
-            if(request.prepared){try{functions=compileDecipher(unpackDecipher(request.prepared));}catch(e){}}
+            if(request.prepared){try{functions=compileDecipher(unpackDecipher(request.prepared),needSig);}catch(e){}}
             if(!functions){
-                var result = jsc({type:'player',player:request.player,output_preprocessed:true,requests:[{type:'n',challenges:['playerprobe0000']}]});
+                if(!request.player)throw new Error('Missing player source');
+                var probe=[{type:'n',challenges:['playerprobe0000']}];
+                if(needSig)probe.push({type:'sig',challenges:['playerprobe0000']});
+                var result = jsc({type:'player',player:request.player,output_preprocessed:true,requests:probe});
                 phase=2;
                 if (!result.preprocessed_player || result.responses[0].type !== 'result') throw new Error(result.responses[0].error||'Extraction failed');
-                phase=3;prepared=result.preprocessed_player;functions=compileDecipher(prepared);
+                phase=3;prepared=result.preprocessed_player;functions=compileDecipher(prepared,needSig);
             }
             decipherFunctions = functions; decipherKey = request.key;
         }
         phase=4;
-        var values = request.challenges.map(function (challenge) {
+        var values = challenges.map(function (challenge) {
             var value = decipherFunctions.n(challenge);
             if (typeof value !== 'string' || !value) throw new Error('Invalid transform result');
             return value;
         });
+        var sigValues = sigChallenges.map(function (challenge) {
+            var value = decipherFunctions.sig(challenge);
+            if (typeof value !== 'string' || !value) throw new Error('Invalid sig result');
+            return value;
+        });
         var cached=null;try{if(prepared)cached=packDecipher(prepared);}catch(ignore){}
-        self.postMessage({id:request.id,ok:true,values:values,prepared:cached,sourceBytes:prepared.length});
+        self.postMessage({id:request.id,ok:true,values:values,sigValues:sigValues,prepared:cached,sourceBytes:prepared.length});
     } catch (error) {
         var message=String(error && error.message || error),kind=/stack|recursion/i.test(message)?1:/not defined/i.test(message)?2:/not a function/i.test(message)?3:/Unexpected|syntax/i.test(message)?4:/no solutions/i.test(message)?5:/Cannot read|undefined|null/i.test(message)?6:/iterable|iterator/i.test(message)?7:/regular expression|Invalid.*flag/i.test(message)?8:/memory|allocation|array length/i.test(message)?9:0;
         var name=['Error','EvalError','RangeError','ReferenceError','SyntaxError','TypeError','URIError'].indexOf(error && error.name)+1;

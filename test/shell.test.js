@@ -125,7 +125,7 @@ test('thumbnails fall back from WebKit to NativeNet per host, cap concurrency, h
     assert.equal(nativeCalls.length,1);
     assert.equal(nativeCalls[0].options.binary,true);
     assert.equal(nativeCalls[0].options.quiet,true);
-    assert.equal(nativeCalls[0].options.timeout,12000);
+    assert.equal(nativeCalls[0].options.timeout,15000);
     const jpeg=new Uint8Array([0xff,0xd8,0xff,0xd9]).buffer;
     nativeCalls[0].cb(null,jpeg,200,'Content-Type: image/jpeg\r\n');
     assert.equal(imgs[0].src,'blob:synthetic/1');
@@ -159,7 +159,14 @@ test('thumbnails fall back from WebKit to NativeNet per host, cap concurrency, h
     assert.equal(nativeCalls.length,1);
     nativeCalls[0].cb('HTTP 404',undefined,404,'Content-Type: text/plain\r\n');
     assert.equal(chImgs[0].src,'icons/person.png');
+    assert.equal(chImgs[0].getAttribute('data-src'),'icons/person.png');
     assert.equal(nativeCalls.length,1); // Ch 2 stayed direct, yt3.ggpht.com was not promoted.
+    // Transient network error (status 0) shows fallback icon without destroying original data-src.
+    chImgs[1].onerror();
+    assert.equal(nativeCalls.length,2);
+    nativeCalls[1].cb('Время ожидания истекло',undefined,0,'');
+    assert.equal(chImgs[1].src,'icons/person.png');
+    assert.equal(chImgs[1].getAttribute('data-src'),'https://yt3.ggpht.com/good-avatar');
 
     // 5. Redirect over HTTPS is followed; switching to TLS 1.3 uses NativeNet immediately for all HTTPS images.
     nativeCalls.length=0;
@@ -178,4 +185,86 @@ test('thumbnails fall back from WebKit to NativeNet per host, cap concurrency, h
     c.Shell.results(items(10,1));
     assert.equal(nativeCalls.length,0);
     assert.equal(nodes.results.querySelector('img').src,'https://i.ytimg.com/vi/synthetic10/mqdefault.jpg');
+});
+
+test('long-press OK card menu, account focus transitions, Watch Later empty focus, and authDirty on restore behave cleanly',()=>{
+    const nodes={},feedRequests=[],timers=[],opened=[];let nextTimer=1,signedIn=false,keyupListener=null,authCb=null;
+    const document={
+        activeElement:null,
+        addEventListener(type,cb){if(type==='keyup')keyupListener=cb;},
+        createElement(tag){
+            const n={tagName:tag.toUpperCase(),id:'',className:'',children:[],hidden:false,attrs:{},offsetWidth:100,
+                appendChild(c){c.parentNode=this;this.children.push(c);},
+                removeChild(c){const i=this.children.indexOf(c);if(i>=0)this.children.splice(i,1);c.parentNode=null;},
+                setAttribute(k,v){this.attrs[k]=v;},getAttribute(k){return this.attrs[k]||null;},removeAttribute(k){delete this.attrs[k];},
+                getContext(){return {clearRect(){},fillRect(){}};},
+                focus(){document.activeElement=this;},
+                contains(c){return c===this||this.children.some(x=>x.contains(c));},
+                getBoundingClientRect:()=>({top:0,bottom:100,left:200,right:300}),
+                querySelectorAll(selector){let found=[];for(const c of this.children){if(selector==='.card'?c.className.indexOf('card')>=0:c.tagName===selector.toUpperCase())found.push(c);found.push(...c.querySelectorAll(selector));}return found;},
+                querySelector(s){return this.querySelectorAll(s)[0]||null;}};
+            Object.defineProperties(n,{textContent:{get(){return this.text;},set(v){this.text=v;this.children=[];}},firstChild:{get(){return this.children[0];}},lastChild:{get(){return this.children.at(-1);}}});
+            return n;
+        },
+        getElementById(id){if(nodes[id])return nodes[id];for(const n of nodes['nav-items']?.children||[])if(n.id===id)return n;const n=this.createElement('div');n.id=id;return nodes[id]=n;}
+    };
+    document.documentElement={contains:n=>!!n.parentNode};
+    const c={
+        document,
+        setTimeout:(cb,ms)=>{const t={id:nextTimer++,cb,ms,cleared:false};timers.push(t);return t.id;},
+        clearTimeout:id=>{const t=timers.find(x=>x.id===id);if(t)t.cleared=true;},
+        Auth:{signedIn:()=>signedIn,start:cb=>{authCb=cb;},cancel(){},signOut(){signedIn=false;if(this.onchange)this.onchange(false);}},
+        YouTube:{account:cb=>cb(null,{name:'User'}),feed:(id,token,cb)=>feedRequests.push({id,token,cb}),watchLater:(id,rm,cb)=>cb(null)},
+        playerSettings:{recommendations:true},
+        omegaOpen:(id)=>opened.push(id)
+    };
+    vm.createContext(c);vm.runInContext(fs.readFileSync('app/shell.js','utf8'),c);
+    c.Shell.ready();feedRequests.shift().cb(null,{items:[],shelves:[],continuation:''});
+
+    // 1. Short OK vs Long-press OK on video card
+    c.Shell.results([{id:'vid00000001',title:'Test Video',channel:'Ch',duration:'5:00'}]);
+    const card=nodes.results.querySelector('.card');
+    card.focus();
+    let prevented=false;
+    assert.equal(c.Shell.key({keyCode:13,repeat:false,preventDefault(){prevented=true;}}),true);
+    assert.equal(prevented,true);assert.equal(opened.length,0); // does NOT open on keydown!
+    keyupListener({keyCode:13});
+    assert.deepEqual(opened,['vid00000001']); // short press opens on keyup!
+
+    // Long press opens card menu and ignores repeat keydown(13) until keyup
+    opened.length=0;
+    c.Shell.key({keyCode:13,repeat:false,preventDefault(){}});
+    const holdT=timers.filter(t=>!t.cleared&&t.ms===550).at(-1);
+    assert.ok(holdT);holdT.cb();
+    assert.equal(nodes['card-menu'].hidden,false);
+    c.Shell.key({keyCode:13,repeat:true,preventDefault(){}});
+    assert.equal(opened.length,0);assert.equal(nodes['card-menu'].hidden,false); // repeat did NOT auto-click!
+    keyupListener({keyCode:13});
+    c.Shell.key({keyCode:10009,preventDefault(){}});
+    assert.equal(nodes['card-menu'].hidden,true);
+
+    // 2. Account screen focus after QR sign-in and after sign-out
+    c.Shell.select('account');
+    nodes['login-start'].onclick();
+    signedIn=true;
+    authCb({kind:'success'});
+    assert.equal(document.activeElement,nodes['account-subscriptions']);
+    nodes.logout.onclick();
+    assert.equal(document.activeElement,nodes['login-start']);
+
+    // 3. Removing final Watch Later card moves focus to #empty-login
+    signedIn=true;
+    c.Shell.select('later');
+    feedRequests.shift().cb(null,{items:[{id:'vid00000002',title:'Last WL',channel:'Ch',duration:'3:00'}],continuation:''});
+    c.Shell.key({keyCode:457,preventDefault(){}});
+    nodes['card-menu'].children.find(b=>b.textContent==='Убрать из «Смотреть позже»').onclick();
+    assert.equal(nodes.empty.hidden,false);assert.equal(document.activeElement,nodes['empty-login']);
+
+    // 4. Auth.onchange while playing (home.hidden) refreshes on Shell.restore()
+    c.Shell.select('subscriptions');feedRequests.shift().cb(null,{items:items(0,4),continuation:''});
+    c.Shell.remember();nodes.home.hidden=true;
+    signedIn=false;c.Auth.onchange(false);
+    const feedsBeforeRestore=feedRequests.length;
+    nodes.home.hidden=false;c.Shell.restore();
+    assert.equal(feedRequests.length,feedsBeforeRestore+1);
 });

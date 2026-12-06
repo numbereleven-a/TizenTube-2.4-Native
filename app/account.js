@@ -6,9 +6,11 @@
     var accounts=[],activeKey='';
     try { accounts=JSON.parse(localStorage.getItem('omega-accounts')||'[]');activeKey=localStorage.getItem('omega-active-account')||''; } catch(e) { accounts=[]; }
     if(!Array.isArray(accounts))accounts=[];
-    if(saved && saved.refresh && !accounts.some(function(a){return a.key===activeKey;})){
-        activeKey='account-'+Date.now();accounts.push({key:activeKey,session:saved,name:'',handle:''});
-    }
+    accounts=accounts.filter(function(a){return a&&a.key&&a.session&&a.session.refresh;});
+    var activeAccount=accounts.filter(function(a){return a.key===activeKey;})[0];
+    if(activeAccount){saved=activeAccount.session;}
+    else if(saved&&saved.refresh){activeKey='account-'+Date.now();accounts.push({key:activeKey,session:saved,name:'',handle:''});}
+    else{saved=null;activeKey='';}
     function writeStorage(key, value) {
         try { localStorage.setItem(key, value); return true; }
         catch (e) {
@@ -38,7 +40,8 @@
         access = data.access_token; expires = Date.now()+Math.max(0,Number(data.expires_in||3600)-60)*1000;
         if (data.refresh_token) saved = {refresh:data.refresh_token,id:client.id,secret:client.secret};
         else if (added) saved = null;
-        if(added){activeKey='account-'+Date.now()+'-'+Math.random().toString(36).slice(2,8);accounts.push({key:activeKey,session:saved,name:'',handle:''});}
+        if(added&&saved){activeKey='account-'+Date.now()+'-'+Math.random().toString(36).slice(2,8);accounts.push({key:activeKey,session:saved,name:'',handle:''});}
+        else if(added){activeKey='';try{localStorage.removeItem('omega-account');}catch(e){}}
         accounts.forEach(function(a){if(a.key===activeKey)a.session=saved;});
         if (saved) {
             if (!writeStorage('omega-account', JSON.stringify(saved)))
@@ -75,7 +78,7 @@
         reset:function(){changeSession();saved=null;accounts=[];activeKey='';['omega-account','omega-accounts','omega-active-account','omega-settings','omega-resume','omega-decipher','ttl-diagnostics','omega-search-history'].forEach(function(key){localStorage.removeItem(key);});},
         accounts:function(){return accounts.map(function(a){return {key:a.key,name:a.name,handle:a.handle,active:a.key===activeKey};});},
         profile:function(value){accounts.forEach(function(a){if(a.key===activeKey){a.name=value.name||'';a.handle=value.handle||'';}});try{persistAccounts();}catch(e){}},
-        select:function(key){var account=accounts.filter(function(a){return a.key===key;})[0];if(!account)return false;
+        select:function(key){var account=accounts.filter(function(a){return a.key===key;})[0];if(!account||!account.session||!account.session.refresh)return false;
             changeSession();activeKey=key;saved=account.session;
             try{if(!writeStorage('omega-account',JSON.stringify(saved)))throw Error('quota');persistAccounts();}catch(e){}
             notify();return true;

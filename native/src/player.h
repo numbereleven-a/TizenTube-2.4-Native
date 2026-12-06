@@ -33,12 +33,12 @@ private:
     pp::MediaPlayer_Samsung player_;
     std::unique_ptr<pp::ESDataSource_Samsung> source_;
     std::unique_ptr<Track> tracks_[2];
-    bool active_ = false, attached_ = false, started_ = false, paused_ = false, eos_ = false, seeking_ = false, live_ = false;
+    bool active_ = false, attached_ = false, started_ = false, play_started_ = false, paused_ = false, eos_ = false, seeking_ = false, live_ = false;
     std::atomic<int64_t> live_base_ms_;
     double duration_ = 0, position_ = 0;
     double next_report_ = 0;
     int next_id_ = -100, initialized_ = 0, session_ = 0;
-    bool closing_ = false, wants_open_ = false;
+    bool closing_ = false, wants_open_ = false, pending_paused_ = false;
     pp::VarDictionary pending_open_;
     std::string user_agent_, mode_;
     void Stop();
