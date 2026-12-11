@@ -128,3 +128,18 @@ GPL-3.0; see [LICENSE](LICENSE).
 - Third-party license notices are included in [`native/assets/`](native/assets/) and packaged into the widget.
 
 [![Downloads](https://img.shields.io/github/downloads/numbereleven-a/TizenTube-2.4-Native/total?label=Downloads)](https://github.com/numbereleven-a/TizenTube-2.4-Native/releases)
+
+## ☕ Support development
+
+If you find this project useful, you can support its continued development.
+
+- **Boosty** — [boosty.to/numbereleven](https://boosty.to/numbereleven)
+- **Telegram Wallet** — USDT on the TON network
+
+![TON wallet QR code](.github/assets/TON.png)
+
+~~~
+UQCPR4mSZ_FgQ54Ng-0pHg8ZuBA3OtPQFccw9CKCyFGWBPFU
+~~~
+
+Thank you for your support!

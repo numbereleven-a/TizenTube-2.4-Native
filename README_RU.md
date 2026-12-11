@@ -128,3 +128,18 @@ GPL-3.0; см. [LICENSE](LICENSE).
 - Уведомления о лицензиях сторонних компонентов находятся в [`native/assets/`](native/assets/) и включаются в пакет виджета.
 
 [![Downloads](https://img.shields.io/github/downloads/numbereleven-a/TizenTube-2.4-Native/total?label=Downloads)](https://github.com/numbereleven-a/TizenTube-2.4-Native/releases)
+
+## ☕ Поддержать разработку
+
+Если проект оказался полезен, вы можете поддержать его дальнейшее развитие.
+
+- **Boosty** — [boosty.to/numbereleven](https://boosty.to/numbereleven)
+- **Telegram Wallet** — USDT в сети TON
+
+![QR-код кошелька TON](.github/assets/TON.png)
+
+~~~
+UQCPR4mSZ_FgQ54Ng-0pHg8ZuBA3OtPQFccw9CKCyFGWBPFU
+~~~
+
+Спасибо за поддержку!
