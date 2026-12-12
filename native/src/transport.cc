@@ -669,7 +669,7 @@ bool Request::Output(const char* data, size_t length) {
 void Request::Finish(const std::string& error) {
     if (done_) return;
     const std::string final_error = error.empty() && gzip_ && !gzip_done_ ? "Truncated gzip response" : error;
-    if (!final_error.empty() && !reused_ && operation_ == Handshake && !current_address_.is_null() && !address_failed_) {
+    if (!final_error.empty() && final_error != "abort" && !reused_ && operation_ == Handshake && !current_address_.is_null() && !address_failed_) {
         address_failed_ = true;
         owner_->AdvanceAddress(dns_key(), current_address_);
     }

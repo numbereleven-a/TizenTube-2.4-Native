@@ -6,7 +6,10 @@ test('settings navigate with the remote, persist categories and require confirma
     const c={document,playerSettings:{autoplay:false,recommendations:true,language:'ru',sponsor:true,sponsorCategories:['sponsor'],sponsorMarkers:true,sponsorNotice:true},saveSettings(){saved++;return true;},Auth:{accounts:()=>[],signedIn:()=>false,reset(){resets++;}},location:{reload(){reloads++;}},DebugLog:{read:()=>[]}};
     vm.createContext(c);vm.runInContext(fs.readFileSync('app/settings.js','utf8'),c);c.SettingsUI.mount();c.SettingsUI.open();
     const buttons=()=>nodes['settings-options'].children,click=part=>buttons().find(b=>b.textContent.includes(part)).onclick();
-    c.SettingsUI.key(13);c.SettingsUI.key(40);c.SettingsUI.key(13);assert.ok(buttons()[2].textContent.startsWith('✓'));c.SettingsUI.key(40);c.SettingsUI.key(13);
+    assert.equal(buttons()[0].textContent,'О приложении');
+    c.SettingsUI.key(13);assert.equal(nodes['settings-heading'].textContent,'О приложении');
+    c.SettingsUI.key(27);assert.equal(document.activeElement,buttons()[0]);
+    c.SettingsUI.key(40);c.SettingsUI.key(13);c.SettingsUI.key(40);c.SettingsUI.key(13);assert.ok(buttons()[2].textContent.startsWith('✓'));c.SettingsUI.key(40);c.SettingsUI.key(13);
     assert.equal(c.playerSettings.autoplay,true);assert.equal(saved,1);assert.equal(document.activeElement,buttons()[1]);
     c.SettingsUI.key(27);click('Аудиодорожка');click('Deutsch');assert.equal(c.playerSettings.audioTrack,'de');
     c.SettingsUI.key(27);click('Размер субтитров');click('Крупный');assert.equal(c.playerSettings.captionSize,'large');

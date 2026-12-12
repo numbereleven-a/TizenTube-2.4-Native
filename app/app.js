@@ -6,8 +6,7 @@
     el('brand-version').textContent=appVersion;
     var saved;
     try { saved = JSON.parse(localStorage.getItem('omega-settings') || '{}'); } catch (e) { saved = {}; }
-    var resumeRecords=[],resumeDirty=false,lastResumeWrite=0;
-    try{var storedPositions=JSON.parse(localStorage.getItem('omega-resume')||'[]');if(Array.isArray(storedPositions))resumeRecords=storedPositions.filter(function(r){return Array.isArray(r)&&/^[\w-]{11}$/.test(r[0])&&typeof r[1]==='number'&&isFinite(r[1])&&r[1]>=0;}).slice(0,100);}catch(e){}
+    var resumeRecords=[],resumeDirty=false,lastResumeWrite=0,localProfile='',videoProfile='';
     root.playerSettings = {codec:saved.codec === 'vp9' ? 'vp9' : 'h264', height:[720,1080,1440,2160].indexOf(saved.height) >= 0 ? saved.height : 1080,
         tls:['auto','1.2','1.3'].indexOf(saved.tls) >= 0 ? saved.tls : 'auto', sponsor:saved.sponsor !== false,pauseAfterSeek:saved.pauseAfterSeek===true};
     playerSettings.autoplay=saved.autoplay===true;playerSettings.recommendations=saved.recommendations!==false;
@@ -31,9 +30,9 @@
     var nativeReady = false, moduleReady = false, nativePlayable = false, loading = false, hudTimer, toastTimer, seekTimer, seekTarget = null,seekOrigin=null,awaitSeekResume=false,hudHeld=false;
     var sb = new SponsorBlock(function (target) { if(playerSettings.sponsorNotice)toast('Спонсорский фрагмент пропущен'); seek(target); });
     root.omegaDiagnostics = {state:'loading',samples:[]};
-    function flushResume(){if(!resumeDirty)return;lastResumeWrite=Date.now();try{localStorage.setItem('omega-resume',JSON.stringify(resumeRecords));resumeDirty=false;}catch(e){}}
+    function flushResume(){if(!resumeDirty||!localProfile)return;lastResumeWrite=Date.now();try{localStorage.setItem('omega-resume:'+localProfile,JSON.stringify(resumeRecords));resumeDirty=false;}catch(e){}}
     function rememberResume(){
-        if(!playing||!video||video.isLive||!nativePlayable||seeking||resumeAt!==null)return;
+        if(!playing||videoProfile!==localProfile||!video||video.isLive||!nativePlayable||seeking||resumeAt!==null)return;
         resumeRecords=resumeRecords.filter(function(r){return r[0]!==video.id;});resumeRecords.unshift([video.id,position]);resumeRecords=resumeRecords.slice(0,100);resumeDirty=true;
         if(Date.now()-lastResumeWrite>=10000)flushResume();
     }
@@ -127,11 +126,12 @@
     function open(id, fallbackTitle,preferAccount,isRefresh,fallbackDate,fallbackTrack,fallbackCode) {
         if (loading || !nativeReady) return;
         var keepPlayback = !!preferAccount || !!isRefresh, inPlayer = el('home').hidden;
-        var keepPosition=resumeAt!==null?resumeAt:position,keepPaused=paused,keepQuality=selectedQuality;
+        var keepPosition=resumeAt!==null?resumeAt:position,keepPaused=resumeAt!==null?resumePaused:paused,keepQuality=selectedQuality;
         var fallbackInfo=keepPlayback&&video&&video.id===id?video:null;
         var retryTrack=fallbackTrack===0?0:1,retryCode=typeof fallbackCode==='number'?fallbackCode:503;
-        if (!keepPlayback) { excludedItags = {}; formatFallbacks = 0; streamRefreshes = 0; loop = false; }
-        rememberResume();flushResume(); loading = true; var current = ++generation; command('stop'); playing = false; sb.reset();
+        rememberResume();flushResume();
+        if (!keepPlayback) { videoProfile=localProfile; excludedItags = {}; formatFallbacks = 0; streamRefreshes = 0; loop = false; }
+        loading = true; var current = ++generation; command('stop'); playing = false; sb.reset();
         if (inPlayer && !keepPlayback) { WatchHistory.stop(); PlaybackControls.stop(); clearTimeout(hudTimer); clearTimeout(seekTimer); seekTarget = null; clearSeekPreview(); paused = false; awaitSeekResume = false; hudHeld = false; syncPause(); }
         if (keepPlayback || inPlayer) { el('play-state').textContent = 'Получение потоков…'; showHud(true); } else status('Получение потоков…');
         YouTube.player(id,function (error,info) {
@@ -155,7 +155,7 @@
     }
     function back(finished) {
         if(loading && nativeReady && !playing){if(el('home').hidden){StreamDecipher.cancel();fail('');return;}generation++;loading=false;StreamDecipher.cancel();status('');return;}
-        if (playing) {if(finished){resumeRecords=resumeRecords.filter(function(r){return r[0]!==video.id;});resumeDirty=true;}else rememberResume();flushResume(); generation++;DebugLog.record('stop');DebugLog.active(false);WatchHistory.stop();resumeAt=null;awaitSeekResume=false;hudHeld=false;loop=false;PlaybackControls.stop();command('stop'); playing = paused = loading = false; syncPause(); sb.reset(); clearTimeout(hudTimer);clearTimeout(seekTimer); seekTarget = null;clearSeekPreview(); el('home').hidden = false; el('hud').hidden = true; status(''); Shell.restore(); }
+        if (playing) {if(finished && videoProfile===localProfile){resumeRecords=resumeRecords.filter(function(r){return r[0]!==video.id;});resumeDirty=true;}else rememberResume();flushResume(); generation++;DebugLog.record('stop');DebugLog.active(false);WatchHistory.stop();resumeAt=null;awaitSeekResume=false;hudHeld=false;loop=false;PlaybackControls.stop();command('stop'); playing = paused = loading = false; syncPause(); sb.reset(); clearTimeout(hudTimer);clearTimeout(seekTimer); seekTarget = null;clearSeekPreview(); el('home').hidden = false; el('hud').hidden = true; status(''); Shell.restore(); }
         else if(Shell.back()) return;
         else if (root.tizen) tizen.application.getCurrentApplication().exit();
     }
@@ -167,8 +167,38 @@
         Shell.results(items);status(items.length ? '' : 'Видео не найдены');
     }
     var suggestSerial=0,suggestTimer,searchHistory=[];
-    try{var storedHistory=JSON.parse(localStorage.getItem('omega-search-history')||'[]');if(Array.isArray(storedHistory))searchHistory=storedHistory.filter(function(s){return typeof s==='string'&&s.replace(/^\s+|\s+$/g,'');}).slice(0,15);}catch(e){}
-    function saveSearchHistory(){try{localStorage.setItem('omega-search-history',JSON.stringify(searchHistory));}catch(e){}}
+    function localList(name){
+        if(!localProfile)return [];
+        try{
+            var list=JSON.parse(localStorage.getItem(name+':'+localProfile)||'[]');
+            if(Array.isArray(list))return list;
+        }catch(e){}
+        return [];
+    }
+    function clearSearchInput(){
+        ++suggestSerial;clearTimeout(suggestTimer);
+        el('query').value='';el('search-suggestions').hidden=true;el('search-suggestions').textContent='';
+    }
+    function loadLocalHistory(){
+        localProfile=root.Auth&&Auth.localProfile?Auth.localProfile():'guest';
+        // Older unscoped lists may contain activity from several profiles.
+        resumeRecords=localList('omega-resume').filter(function(r){
+            return Array.isArray(r)&&/^[\w-]{11}$/.test(r[0])&&typeof r[1]==='number'&&isFinite(r[1])&&r[1]>=0;
+        }).slice(0,100);
+        searchHistory=localList('omega-search-history').filter(function(s){return typeof s==='string'&&s.trim();}).slice(0,15);
+        resumeDirty=false;lastResumeWrite=0;
+        clearSearchInput();
+    }
+    if(root.Auth)Auth.onProfileChange=loadLocalHistory;
+    loadLocalHistory();
+    root.clearLocalHistory=function(){
+        if(localProfile){
+            localStorage.removeItem('omega-resume:'+localProfile);
+            localStorage.removeItem('omega-search-history:'+localProfile);
+        }
+        loadLocalHistory();
+    };
+    function saveSearchHistory(){if(!localProfile)return;try{localStorage.setItem('omega-search-history:'+localProfile,JSON.stringify(searchHistory));}catch(e){}}
     function rememberSearch(query){
         var lower=query.toLowerCase();
         searchHistory=searchHistory.filter(function(item){return item.toLowerCase()!==lower;});

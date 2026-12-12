@@ -253,12 +253,56 @@
             render(items,append);}
         el('more').hidden=true;el('feed-loading').hidden=true;status('');thumbnails();
     }
-    function load(append,automatic){
+    function load(append,automatic,skipped){
+        var requestedToken=append?continuation:'';
         if(active==='home' && root.playerSettings && playerSettings.recommendations===false){busy=false;status('Рекомендации отключены на этом устройстве');return;}
         if(!ready){if(connectRetry)connectRetry();return;}
         if(busy)return;var section=current(),request=++serial,previousCount=el('results').querySelectorAll('.card').length;busy=true;if(!automatic)autoFailed=false;el('more').hidden=true;el('feed-loading').hidden=!append;status('Загрузка…');
         if(!append)el('empty').hidden=true;
-        function done(error,page){if(request!==serial)return;busy=false;el('feed-loading').hidden=true;if(error){status(error);if(append){autoFailed=true;el('more').textContent='Повторить загрузку';el('more').hidden=false;return;}el('empty').hidden=false;emptyRetry=Auth.signedIn()||active==='search';el('empty-text').textContent=emptyRetry?'Не удалось загрузить видео':'Войдите, чтобы видеть рекомендации и видео ваших подписок';el('empty-login').textContent=emptyRetry?'Повторить загрузку':'Аккаунт';if(!railFocus)focus(el('empty-login'));return;}emptyRetry=false;el('empty-login').textContent='Аккаунт';renderPage(page,append);var cards=el('results').querySelectorAll('.card');if(deferredItems.length&&!cards.length&&continuation){load(true,true);return;}if(!railFocus&&(!automatic||previousCount===0||document.activeElement===el('more'))){focus(cards[append?previousCount:0]||(append?cards[cards.length-1]:null)||el('empty-login'));}}
+        function retry(){
+            autoFailed=true;
+            if(!previousCount && deferredItems.length){
+                render(deferredItems,true);deferredItems=[];
+                if(!railFocus)focus(el('results').querySelector('.card'));
+            }
+            if(el('results').querySelector('.card')){
+                el('more').textContent='Повторить загрузку';el('more').hidden=false;
+            }else{
+                emptyRetry=true;el('empty').hidden=false;
+                el('empty-text').textContent='Не удалось загрузить видео';
+                el('empty-login').textContent='Повторить загрузку';
+                if(!railFocus)focus(el('empty-login'));
+            }
+        }
+        function done(error,page){
+            if(request!==serial)return;
+            busy=false;el('feed-loading').hidden=true;
+            if(error){
+                status(error);
+                if(append){retry();return;}
+                el('empty').hidden=false;emptyRetry=Auth.signedIn()||active==='search';
+                el('empty-text').textContent=emptyRetry?'Не удалось загрузить видео':'Войдите, чтобы видеть рекомендации и видео ваших подписок';
+                el('empty-login').textContent=emptyRetry?'Повторить загрузку':'Аккаунт';
+                if(!railFocus)focus(el('empty-login'));
+                return;
+            }
+            emptyRetry=false;el('empty-login').textContent='Аккаунт';renderPage(page,append);
+            var cards=el('results').querySelectorAll('.card');
+            if(pagedGrid() && continuation && cards.length===previousCount){
+                if(continuation!==requestedToken && (skipped||0)<3){
+                    load(true,automatic,(skipped||0)+1);return;
+                }
+                if(deferredItems.length){
+                    render(deferredItems,true);deferredItems=[];
+                    cards=el('results').querySelectorAll('.card');
+                }
+                retry();
+                if(!cards.length)return;
+            }
+            if(!railFocus&&(!automatic||previousCount===0||document.activeElement===el('more'))){
+                focus(cards[append?previousCount:0]||(append?cards[cards.length-1]:null)||el('empty-login'));
+            }
+        }
         if(active==='channel')YouTube.channel(section.feed,append?continuation:'',done);
         else if(active==='channels')YouTube.subscribedChannels(append?continuation:'',done);
         else if(active==='search' && searchQuery){if(YouTube.searchPage)YouTube.searchPage(searchQuery,append?continuation:'',done,searchFilter);else YouTube.search(searchQuery,function(error,items){done(error,{items:items||[],shelves:[]});});}

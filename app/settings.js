@@ -7,19 +7,47 @@
     function row(label,action,description){rows.push({label:label,action:action,description:description});}
     function render(title){heading.textContent=t(title);host.textContent='';description.textContent='';rows.forEach(function(r,index){var b=document.createElement('button');b.type='button';b.textContent=t(r.label);b.onclick=function(){r.action();};b.onfocus=function(){selected=index;description.textContent=t(r.description||'');};host.appendChild(b);});focus(0);}
     function label(value){return value?'Включено':'Отключено';}
-    function goBack(){if(page==='choice')choiceBack();else if(page==='history'||page==='qr')privacy();else main();}
+    function goBack(){if(page==='choice'||page==='qr'||page==='confirm')choiceBack();else if(page==='history')privacy();else main();}
     function choose(title,key,options,help){if(page!=='choice')choiceBack=page==='playback'?playback:page==='interface'?interfaceSettings:page==='sponsor'?sponsor:page==='privacy'?privacy:main;page='choice';rows=[];row('Назад',choiceBack);options.forEach(function(o){row((playerSettings[key]===o[0]?'✓ ':'')+o[1],function(){var old=playerSettings[key];playerSettings[key]=o[0];if(!saveSettings()){playerSettings[key]=old;return;}if(root.syncCaptionStyle)root.syncCaptionStyle();if(key==='language'){location.reload();return;}choose(title,key,options,help);focus(options.indexOf(o)+1);},help);});render(title);description.textContent=t(help||'');}
     function toggle(title,key,help){choose(title,key,[[true,'Включено'],[false,'Отключено']],help);}
-    function confirmation(title,help,action){page='confirm';rows=[];row('Отмена',main);row('Подтвердить',action,help);render(title);description.textContent=t(help);}
+    function confirmation(title,help,action,cancel){page='confirm';choiceBack=cancel||main;rows=[];row('Отмена',choiceBack,help);row('Подтвердить',action,help);render(title);description.textContent=t(help);}
     function accountHistory(title,help){page='history';rows=[];row('Назад',privacy);row('Открыть настройки Google по QR-коду',function(){qr('https://myactivity.google.com/product/youtube',title,help);},help);render(title);description.textContent=t(help);}
-    function qr(url,title,help){page='qr';rows=[];row('Назад',privacy);render(title);description.textContent=t(help);notice.textContent=url;notice.hidden=false;
+    function qr(url,title,help,back,details){
+        clean();page='qr';choiceBack=back||privacy;row('Назад',choiceBack,help);render(title);
+        notice.textContent=details||url;notice.hidden=false;
         var code=qrcode(0,'M');code.addData(url);code.make();var canvas=el('settings-qr'),ctx=canvas.getContext('2d'),count=code.getModuleCount(),scale=Math.floor(360/(count+8)),offset=Math.floor((360-count*scale)/2);
         canvas.hidden=false;canvas.width=canvas.height=360;ctx.fillStyle='#fff';ctx.fillRect(0,0,360,360);ctx.fillStyle='#000';for(var y=0;y<count;y++)for(var x=0;x<count;x++)if(code.isDark(y,x))ctx.fillRect(offset+x*scale,offset+y*scale,scale,scale);
     }
     function clean(){rows=[];notice.hidden=true;el('settings-qr').hidden=true;}
+    function about(index){
+        clean();page='about';
+        var wallet='UQCPR4mSZ_FgQ54Ng-0pHg8ZuBA3OtPQFccw9CKCyFGWBPFU';
+        var project='https://github.com/numbereleven-a/TizenTube-2.4-Native';
+        var boosty='https://boosty.to/numbereleven';
+        var thanks=t('Спасибо за поддержку!');
+        var title=el('app-version').textContent;
+        function link(label,url,help,details){
+            var i=rows.length;
+            row(label,function(){qr(url,label,help,function(){about(i);},details);},title);
+        }
+        row('Назад',main,title);
+        link('Проект на GitHub',project,'Отсканируйте QR-код, чтобы открыть исходный код и новые версии приложения.');
+        link('Поддержать на Boosty',boosty,'Отсканируйте QR-код, чтобы открыть Boosty.',boosty+'\n\n'+thanks);
+        link('Telegram Wallet · USDT в сети TON','ton://transfer/'+wallet,'Для перевода USDT выберите сеть TON и проверьте адрес получателя.',wallet+'\n\n'+thanks);
+        render('О приложении');focus(index||1);
+        notice.hidden=false;
+        notice.textContent=t('Плеер YouTube для телевизоров Samsung с Tizen 2.4.')+'\n\n'+
+            t('Аппаратное декодирование Samsung ESPlayer, H.264 и VP9. Поддержка SponsorBlock, субтитров и нескольких аккаунтов.')+'\n\n'+
+            t('Если проект оказался полезен, вы можете поддержать его дальнейшее развитие.');
+    }
     function privacy(){clean();page='privacy';row('Назад',main);
         row('Не записывать историю просмотра · '+label(playerSettings.pauseWatchHistory),function(){toggle('Не записывать историю просмотра','pauseWatchHistory','Не отправлять новые просмотры из этого приложения в историю YouTube. На других устройствах настройка не меняется.');});
-        row('Не записывать историю поиска · Включено',function(){accountHistory('История поиска','Поиск в TizenTube-2.4-Native выполняется без авторизации и не добавляется в историю аккаунта. Историей на остальных устройствах можно управлять в Google.');});
+        row('История поиска в Google',function(){accountHistory('История поиска','Поисковые запросы не отправляются в историю аккаунта Google. Последние запросы сохраняются в текущем профиле на телевизоре.');});
+        var localHelp='Удалить запросы и позиции продолжения текущего профиля на этом телевизоре. История Google не изменится.';
+        row('Очистить локальную историю',function(){confirmation('Очистить локальную историю',localHelp,function(){
+            try{root.clearLocalHistory();privacy();description.textContent=t('Локальная история очищена.');}
+            catch(e){description.textContent=t('Не удалось очистить локальную историю.');}
+        },privacy);},localHelp);
         row('Очистить историю просмотра',function(){accountHistory('Очистить историю просмотра','Отсканируйте QR-код, выберите нужный аккаунт Google и удалите историю YouTube. Удаление затронет аккаунт на всех устройствах. Локальные позиции продолжения здесь не удаляются.');});
         row('Очистить историю поиска',function(){accountHistory('Очистить историю поиска','Отсканируйте QR-код и удалите поисковые запросы в настройках истории YouTube. Проверьте выбранный аккаунт Google перед удалением.');});
         row('История аккаунта на всех устройствах',function(){qr('https://myactivity.google.com/activitycontrols/youtube','История аккаунта','Отсканируйте QR-код для изменения записи истории просмотра и поиска в аккаунте Google на всех устройствах.');});render('История и конфиденциальность');
@@ -55,6 +83,7 @@
         render('Интерфейс');
     }
     function main(){clean();page='main';
+        row('О приложении',function(){about();},'Версия, проект на GitHub и способы поддержки разработки.');
         row('Воспроизведение и сеть',playback);row('Интерфейс',interfaceSettings);
         row('Аккаунты',accounts);row('История и конфиденциальность',privacy);row('Настройки SponsorBlock',sponsor);
         row('Диагностика',function(){clean();page='diagnostics';row('Назад',main);render('Диагностика');notice.hidden=false;notice.textContent=JSON.stringify(DebugLog.read(),null,2);description.textContent=t('Локальный журнал без адресов потоков, токенов и названий просмотренных видео.');});

@@ -86,7 +86,7 @@ struct NativePlayer::Track : public pp::ElementaryStreamListener_Samsung {
     int packets = 0;
     int seek_generation = 0, worker_generation = 0;
     int pending_generation = 0;
-    bool seek_pending = false;
+    bool seek_pending = false, network_failed = false;
     int64_t discard_before_ms = 0;
     Segment seek_segment{};
     Track(NativePlayer* p, int i) : owner(p), index(i) { pthread_mutex_init(&mutex, 0); pthread_cond_init(&changed, 0); }
@@ -563,7 +563,10 @@ bool NativePlayer::Network(const pp::VarDictionary& m) {
                     t->host = t->base_host; t->path = t->base_path; t->redirects = 0;
                     t->header_range = t->retries >= 1 ? !t->header_range : true;
                     t->retry_fresh = true;
-                    if (++t->retries + t->server_retries > limit) t->error = "Media network failed";
+                    if (++t->retries + t->server_retries > limit && t->error.empty()) {
+                        t->network_failed = true;
+                        t->error = "Media network failed";
+                    }
                     double delay = t->retries == 1 ? 0.25 : t->retries == 2 ? 0.5 : std::min(4.0, static_cast<double>(t->retries - 2));
                     t->retry_at = pp::Module::Get()->core()->GetTimeTicks() + delay;
                 } else if (!t->redirect.empty() && t->error.empty()) {
@@ -593,8 +596,11 @@ void NativePlayer::Pump(int32_t) {
         pthread_mutex_lock(&t.mutex);
         bool failed = !t.error.empty();
         if (failed) {
+            // An interrupted body can have successful HTTP headers. Keep those
+            // in track diagnostics and signal a transport failure to the UI.
+            int code = t.network_failed ? 0 : t.status;
             pthread_mutex_unlock(&t.mutex);
-            Status(i == 0 ? "video-error" : "audio-error", t.status); Stop(); return;
+            Status(i == 0 ? "video-error" : "audio-error", code); Stop(); return;
         }
         if (t.seek_pending) {
             int id = t.request; t.request = 0; t.busy = false;
@@ -615,6 +621,7 @@ void NativePlayer::Pump(int32_t) {
         if (fetch) Fetch(t);
         if (config) Configure(t);
         AppendNext(i);
+        if (!active_) return;  // A synchronous append failure calls Stop().
     }
     if (attached_ && !seeking_ && drained && !eos_) { eos_ = true; auto cb = callbacks_.NewCallback(&NativePlayer::Operation); cb.MayForce(source_->SetEndOfStream(cb)); }
     if (!started_ && pp::Module::Get()->core()->GetTimeTicks() >= next_report_) {

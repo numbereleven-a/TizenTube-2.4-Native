@@ -35,7 +35,14 @@
             cb(error,data,status);
         });
     }
-    function notify() { if (Auth.onchange) Auth.onchange(Auth.signedIn()); }
+    function notify() {
+        if (Auth.onProfileChange) Auth.onProfileChange();
+        if (Auth.onchange) Auth.onchange(Auth.signedIn());
+    }
+    function clearHistory(key){
+        localStorage.removeItem('omega-resume:'+key);
+        localStorage.removeItem('omega-search-history:'+key);
+    }
     function remember(data, client, added) {
         access = data.access_token; expires = Date.now()+Math.max(0,Number(data.expires_in||3600)-60)*1000;
         if (data.refresh_token) saved = {refresh:data.refresh_token,id:client.id,secret:client.secret};
@@ -72,10 +79,14 @@
     }
     function cancel() { generation++; clearTimeout(polling); polling=null; }
     var Auth = root.Auth = {
-        onchange:null,
+        onchange:null,onProfileChange:null,
+        localProfile:function(){return activeKey || (access?'':'guest');},
         signedIn:function () { return !!(saved && saved.refresh || access); },
         cancel:cancel,
-        reset:function(){changeSession();saved=null;accounts=[];activeKey='';['omega-account','omega-accounts','omega-active-account','omega-settings','omega-resume','omega-decipher','ttl-diagnostics','omega-search-history'].forEach(function(key){localStorage.removeItem(key);});},
+        reset:function(){
+            accounts.forEach(function(a){clearHistory(a.key);});clearHistory('guest');
+            changeSession();saved=null;accounts=[];activeKey='';['omega-account','omega-accounts','omega-active-account','omega-settings','omega-resume','omega-decipher','ttl-diagnostics','omega-search-history'].forEach(function(key){localStorage.removeItem(key);});
+        },
         accounts:function(){return accounts.map(function(a){return {key:a.key,name:a.name,handle:a.handle,active:a.key===activeKey};});},
         profile:function(value){accounts.forEach(function(a){if(a.key===activeKey){a.name=value.name||'';a.handle=value.handle||'';}});try{persistAccounts();}catch(e){}},
         select:function(key){var account=accounts.filter(function(a){return a.key===key;})[0];if(!account||!account.session||!account.session.refresh)return false;
@@ -84,6 +95,7 @@
             notify();return true;
         },
         signOut:function () {
+            if(activeKey){try{clearHistory(activeKey);}catch(e){}}
             changeSession();accounts=accounts.filter(function(a){return a.key!==activeKey;});activeKey='';saved=null;
             try { localStorage.removeItem('omega-account'); } catch (e) {}
             try{persistAccounts();}catch(e){}

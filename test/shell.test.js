@@ -13,6 +13,24 @@ test('a short initial page fetches enough cards and flushes the final partial ro
     assert.equal(s.nodes.results.children.length,0);assert.equal(s.requests.length,1);assert.equal(s.nodes.more.hidden,true);
     s.requests.shift().cb(null,{items:items(3,3),continuation:''});assert.equal(s.nodes.results.children.length,6);assert.equal(s.document.activeElement,s.nodes.results.children[0]);assert.equal(s.nodes.more.hidden,true);
 });
+test('search skips empty pages, stops repeated tokens and keeps partial results accessible',()=>{
+    const s=setup();
+    s.c.YouTube.searchPage=(query,token,cb)=>s.requests.push({token,cb});
+    s.c.Shell.search('sample');
+    s.requests.shift().cb(null,{items:[],continuation:'next'});
+    assert.equal(s.requests[0].token,'next');
+    s.requests.shift().cb(null,{items:items(0,1),continuation:'more'});
+    s.requests.shift().cb(null,{items:[],continuation:'more'});
+    assert.equal(s.requests.length,0);assert.equal(s.nodes.results.children.length,1);
+    assert.equal(s.document.activeElement,s.nodes.results.firstChild);
+    assert.equal(s.nodes.more.hidden,false);
+    s.nodes.more.onclick();s.requests.shift().cb(null,{items:items(1,3),continuation:''});
+    assert.equal(s.nodes.results.children.length,4);assert.equal(s.nodes.more.hidden,true);
+    s.c.Shell.search('empty');
+    for(let i=0;i<4;i++)s.requests.shift().cb(null,{items:[],continuation:'skip'+i});
+    assert.equal(s.requests.length,0);assert.equal(s.document.activeElement,s.nodes['empty-login']);
+    s.nodes['empty-login'].onclick();assert.equal(s.requests[0].token,'');
+});
 test('feeds buffer partial rows and prefetch before the end without stealing focus',()=>{
     const s=setup();s.c.Shell.select('subscriptions');s.requests.shift().cb(null,{items:items(0,15),continuation:'page-two'});
     assert.equal(s.nodes.results.children.length,12);assert.equal(s.nodes.more.hidden,true);

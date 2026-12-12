@@ -84,13 +84,13 @@ test('native integration handles seek preview, idle hiding and optional pause un
     fire(5000);key(13);assert.equal(commands.at(-1).command,'resume');native('playing',75);
     const before=commands.length;sponsorSeek(110);assert.deepEqual(commands.slice(before).map(m=>m.command),['seek']);
     native('audio-error',110);assert.equal(restored,1);assert.equal(nodes.home.hidden,false);assert.equal(nodes.hud.hidden,true);
-    assert.equal(JSON.parse(storage['omega-resume'])[0][1],75);
+    assert.equal(JSON.parse(storage['omega-resume:guest'])[0][1],75);
     context.omegaOpen(info.id);callbacks.quality(pair);native('playing',0);assert.equal(commands.at(-1).command,'seek');assert.equal(commands.at(-1).position,75);
-    native('seek-complete',75);native('playing',90);key(10009);assert.equal(JSON.parse(storage['omega-resume'])[0][1],90);
+    native('seek-complete',75);native('playing',90);key(10009);assert.equal(JSON.parse(storage['omega-resume:guest'])[0][1],90);
     vm.runInContext(fs.readFileSync('app/app.js','utf8'),context);listeners['native-message']({data:{type:'ready',ok:true,nativePlayer:true,elementaryStreams:true}});
     context.omegaOpen(info.id);native('playing',0);assert.equal(commands.at(-1).position,90);native('seek-complete',90);
-    callbacks.chapter(0);assert.equal(nodes['seek-change'].className,'backward');assert.equal(nodes['seek-change'].style.left,'0%');assert.equal(nodes['seek-change'].style.width,'45%');assert.equal(nodes.progress.style.width,'45%');native('seek-complete',0);assert.equal(nodes['seek-marker'].hidden,true);key(10009);assert.equal(JSON.parse(storage['omega-resume'])[0][1],0);
-    context.omegaOpen(info.id);native('playing',0);assert.equal(commands.at(-1).command,'open');native('playing',199);native('ended',200);assert.equal(JSON.parse(storage['omega-resume']).length,0);
+    callbacks.chapter(0);assert.equal(nodes['seek-change'].className,'backward');assert.equal(nodes['seek-change'].style.left,'0%');assert.equal(nodes['seek-change'].style.width,'45%');assert.equal(nodes.progress.style.width,'45%');native('seek-complete',0);assert.equal(nodes['seek-marker'].hidden,true);key(10009);assert.equal(JSON.parse(storage['omega-resume:guest'])[0][1],0);
+    context.omegaOpen(info.id);native('playing',0);assert.equal(commands.at(-1).command,'open');native('playing',199);native('ended',200);assert.equal(JSON.parse(storage['omega-resume:guest']).length,0);
     let pendingPlayer;context.YouTube.player=(id,cb)=>pendingPlayer=cb;
     context.omegaOpen(info.id);const obsolete=pendingPlayer;key(10009);assert.equal(cancelled,1);
     context.omegaOpen(info.id);const currentPlayer=pendingPlayer,openCount=commands.filter(m=>m.command==='open').length;
@@ -305,6 +305,29 @@ test('native integration handles seek preview, idle hiding and optional pause un
     assert.equal(v503Calls.length,3);
     v503Open=commands.filter(m=>m.command==='open').at(-1);
     assert.match(v503Open.tracks[0].url,/v137/);
+    key(10009);context.omegaOpen('pausedRetry');native('playing',30);key(19);callbacks.quality([v720a,a140]);
+    const qualitySession=commands.filter(m=>m.command==='open').at(-1).session;
+    listeners['native-message']({data:{type:'player',state:'reconnecting',position:0,duration:200,ready:false,session:qualitySession,audio:{http:503,serverRetries:1}}});
+    native('playing',0);
+    assert.deepEqual(commands.slice(-2).map(m=>m.command),['pause','seek']);assert.equal(commands.at(-1).position,30);
+    key(10009);
+    // Load the app with two local profiles and switch through the real account API.
+    storage['omega-accounts']=JSON.stringify(['a','b'].map(key=>({key,session:{refresh:true}})));
+    storage['omega-active-account']='a';
+    context.localStorage.removeItem=k=>delete storage[k];
+    vm.runInContext(fs.readFileSync('app/account.js','utf8'),context);
+    vm.runInContext(fs.readFileSync('app/app.js','utf8'),context);
+    listeners['native-message']({data:{type:'ready',ok:true,nativePlayer:true,elementaryStreams:true}});
+    nodes.query.value='profile a';nodes['search-form'].onsubmit({preventDefault(){}});
+    context.omegaOpen(info.id);native('playing',75);key(10009);
+    assert.ok(context.Auth.select('b'));assert.equal(nodes.query.value,'');
+    nodes.query.events.focus();assert.equal(nodes['search-suggestions'].hidden,true);
+    context.omegaOpen(info.id);native('playing',0);assert.equal(commands.at(-1).command,'open');key(10009);
+    assert.ok(context.Auth.select('a'));nodes['search-suggestions'].children=[];nodes.query.events.focus();
+    assert.equal(nodes['search-suggestions'].children[0].textContent,'profile a');
+    context.omegaOpen(info.id);native('playing',0);assert.equal(commands.at(-1).position,75);key(10009);
+    context.clearLocalHistory();nodes.query.events.focus();assert.equal(nodes['search-suggestions'].hidden,true);
+    context.omegaOpen(info.id);native('playing',0);assert.equal(commands.at(-1).command,'open');
 });
 test('playback menu supports caption translation, dislike, watch later, description and related videos',()=>{
     const s=setup(),opened=[],wlCalls=[];
@@ -391,7 +414,7 @@ test('failed related video restores home, in-player loading blocks hidden home k
     // Cancel pending in-player load via Back
     key(10009);assert.equal(nodes.home.hidden,false);
     // 4. SearchKeyboard <-> suggestions Back press escapes cleanly to #search (no focus trap)
-    storage['omega-search-history']=JSON.stringify(['cats']);
+    storage['omega-search-history:guest']=JSON.stringify(['cats']);
     nodes['search-form'].hidden=false;nodes.query.value='';
     const histBtn=document.createElement('button');histBtn.textContent='cats';nodes['search-suggestions'].appendChild(histBtn);nodes['search-suggestions'].hidden=false;
     nodes.query.focus();assert.equal(nodes['search-keyboard'].hidden,false);
