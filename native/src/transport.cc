@@ -71,6 +71,35 @@ static bool Number(const std::string& s, unsigned base, uint64_t* n) {
     }
     return true;
 }
+static bool Utf8ValidPrefix(const char* data, size_t size, bool final_flush, size_t* valid_bytes) {
+    size_t i = 0;
+    while (i < size) {
+        const uint8_t b0 = static_cast<uint8_t>(data[i]);
+        if (b0 <= 0x7F) { ++i; continue; }
+        size_t need = 0;
+        if (b0 >= 0xC2 && b0 <= 0xDF) need = 2;
+        else if (b0 >= 0xE0 && b0 <= 0xEF) need = 3;
+        else if (b0 >= 0xF0 && b0 <= 0xF4) need = 4;
+        else return false;
+        if (i + need > size) {
+            if (final_flush) return false;
+            break;
+        }
+        const uint8_t b1 = static_cast<uint8_t>(data[i + 1]);
+        if ((b1 & 0xC0) != 0x80) return false;
+        if (need == 3) {
+            if ((b0 == 0xE0 && b1 < 0xA0) || (b0 == 0xED && b1 >= 0xA0)) return false;
+            if ((static_cast<uint8_t>(data[i + 2]) & 0xC0) != 0x80) return false;
+        } else if (need == 4) {
+            if ((b0 == 0xF0 && b1 < 0x90) || (b0 == 0xF4 && b1 >= 0x90)) return false;
+            if ((static_cast<uint8_t>(data[i + 2]) & 0xC0) != 0x80 ||
+                (static_cast<uint8_t>(data[i + 3]) & 0xC0) != 0x80) return false;
+        }
+        i += need;
+    }
+    *valid_bytes = i;
+    return true;
+}
 static bool SameAddress(const pp::NetAddress& a, const pp::NetAddress& b) {
     if (a.is_null() || b.is_null()) return false;
     PP_NetAddress_IPv4 va{}, vb{};
@@ -120,7 +149,7 @@ private:
     mbedtls_ssl_context ssl_;
     z_stream inflater_;
     bool gzip_, gzip_done_, retryable_;
-    bool reusable_, reused_, media_, diagnostics_;
+    bool reusable_, reused_, media_, diagnostics_, text_, utf8_error_;
     double started_, handshake_started_;
     enum Phase { DnsPhase, TcpPhase, TlsPhase, SendPhase, HeadersPhase, BodyPhase };
     Phase phase_;
@@ -168,7 +197,7 @@ private:
     bool ParseHeaders(const std::string& header);
     bool Body(const char* data, size_t length);
     bool Output(const char* data, size_t length);
-    void Flush();
+    void Flush(bool final_flush = false);
     static int Send(void* context, const unsigned char* bytes, size_t length);
     static int Receive(void* context, unsigned char* bytes, size_t length);
 };
@@ -351,7 +380,7 @@ private:
     }
 };
 Request::Request(Transport* owner, const pp::VarDictionary& m)
-    : owner_(owner), callbacks_(this), gzip_(false), gzip_done_(false), retryable_(false), id_(m.Get("id").AsInt()), port_(m.Get("port").AsInt()), handshake_gen_(0), operation_(Handshake),
+    : owner_(owner), callbacks_(this), gzip_(false), gzip_done_(false), retryable_(false), text_(false), utf8_error_(false), id_(m.Get("id").AsInt()), port_(m.Get("port").AsInt()), handshake_gen_(0), operation_(Handshake),
       done_(false), write_pending_(false), read_pending_(false), flush_scheduled_(false), read_ready_(false),
       headers_done_(false), chunked_(false), has_length_(false), chunk_end_(false), address_failed_(false), read_result_(0),
       read_call_(0), read_size_(0), address_index_(0), address_tries_(0), tried_mask_(0), request_offset_(0), wire_offset_(0), incoming_offset_(0), remaining_(0), chunk_remaining_(0), received_(0), chunk_state_(0),
@@ -365,6 +394,8 @@ void Request::Prepare(const pp::VarDictionary& m) {
     reused_ = reusable_; reusable_ = false;
     id_ = m.Get("id").AsInt(); port_ = m.Get("port").AsInt();
     diagnostics_ = m.Get("diagnostics").is_bool() && m.Get("diagnostics").AsBool();
+    text_ = m.Get("text").is_bool() && m.Get("text").AsBool();
+    utf8_error_ = false;
     trace_id_ = m.Get("rid").is_int() ? m.Get("rid").AsInt() : 0;
     itag_ = m.Get("itag").is_int() ? m.Get("itag").AsInt() : 0;
     track_ = m.Get("kind").is_string() ? m.Get("kind").AsString() : "unknown";
@@ -630,8 +661,23 @@ void Request::FailTls(int code) {
     }
     char text[256]; mbedtls_strerror(code, text, sizeof(text)); Finish(text);
 }
-void Request::Flush() {
+void Request::Flush(bool final_flush) {
     if (output_.empty()) return;
+    if (text_) {
+        if (utf8_error_) { output_.clear(); return; }
+        size_t valid_bytes = 0;
+        if (!Utf8ValidPrefix(output_.data(), output_.size(), final_flush, &valid_bytes)) {
+            utf8_error_ = true; output_.clear(); return;
+        }
+        if (!valid_bytes) return;
+        pp::Var chunk(std::string(output_.data(), valid_bytes));
+        if (!chunk.is_string()) { utf8_error_ = true; output_.clear(); return; }
+        pp::VarDictionary m; m.Set("type", "data"); m.Set("id", id_);
+        m.Set("bytes", static_cast<int>(valid_bytes)); m.Set("body", chunk);
+        owner_->Deliver(m);
+        output_.erase(output_.begin(), output_.begin() + valid_bytes);
+        return;
+    }
     pp::VarArrayBuffer buffer(static_cast<uint32_t>(output_.size()));
     memcpy(buffer.Map(), output_.data(), output_.size()); buffer.Unmap();
     pp::VarDictionary m; m.Set("type", "data"); m.Set("id", id_); m.Set("body", buffer); owner_->Deliver(m); output_.clear();
@@ -662,8 +708,9 @@ bool Request::Output(const char* data, size_t length) {
     received_ += length;
     if (received_ > 64 * 1024 * 1024) { Finish("Response exceeds 64 MiB; use media ranges"); return false; }
     if (owner_->NativeBytes(id_, data, length)) return true;
+    if (text_ && utf8_error_) return true;
     output_.insert(output_.end(), data, data + length);
-    if (output_.size() >= (media_ ? 262144 : 32768)) Flush();
+    if (output_.size() >= (media_ ? 262144 : text_ ? 65536 : 32768)) Flush(false);
     return true;
 }
 void Request::Finish(const std::string& error) {
@@ -679,8 +726,9 @@ void Request::Finish(const std::string& error) {
         wire_queue_.empty() && wire_offset_ == outgoing_.size() && response_.empty();
     done_ = true; owner_->ReleaseDns(dns_key(), id_); callbacks_.CancelAll(); if (!reusable_) socket_.Close();
     request_.clear();
-    if (final_error.empty()) Flush();
+    if (final_error.empty()) Flush(true);
     pp::VarDictionary m; m.Set("type", final_error.empty() ? "done" : "error"); m.Set("id", id_);
+    if (final_error.empty() && utf8_error_) m.Set("utf8Error", true);
     if (diagnostics_) m.Set("diagnostic", Diagnostics());
     if (!final_error.empty()) {
         m.Set("error", final_error);

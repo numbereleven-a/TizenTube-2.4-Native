@@ -104,3 +104,23 @@ test('signatureCipher deciphers both sig and n without mutating formats on error
     w.self.onmessage({data:{id:2,key:'p1',prepared:w.packDecipher(nOnly),player:'fresh',challenges:['a'],sigChallenges:['s1']}});
     assert.equal(extracted,1);assert.equal(messages[1].ok,true);assert.equal(messages[1].sigValues[0],'sig-s1');
 });
+test('idle decipher worker terminates after inactivity timeout and cancels timer when reused',()=>{
+    const workers=[],timers=new Map();let nextTimer=0;
+    const c=vm.createContext({
+        setTimeout:(cb,ms)=>{const id=++nextTimer;timers.set(id,{cb,ms});return id;},
+        clearTimeout:id=>timers.delete(id),
+        Worker:function(){workers.push(this);this.postMessage=m=>this.request=m;this.terminate=()=>this.terminated=true;}
+    });
+    vm.runInContext(fs.readFileSync('app/decipher.js','utf8'),c);
+    c.StreamDecipher.fix([{url:'https://example.test/v?n=a'}],'script','p1',e=>assert.equal(e,null));
+    workers[0].onmessage({data:{id:workers[0].request.id,ok:true,values:['a1']}});
+    const idle1=[...timers.entries()].find(([,t])=>t.ms===120000);
+    assert.ok(idle1);
+    // Starting another job cancels the idle timer and reuses the warm worker.
+    c.StreamDecipher.fix([{url:'https://example.test/v?n=b'}],'script','p1',e=>assert.equal(e,null));
+    assert.equal(timers.has(idle1[0]),false);assert.equal(workers.length,1);
+    workers[0].onmessage({data:{id:workers[0].request.id,ok:true,values:['b1']}});
+    const idle2=[...timers.entries()].find(([,t])=>t.ms===120000);
+    assert.ok(idle2);idle2[1].cb();
+    assert.equal(workers[0].terminated,true);
+});

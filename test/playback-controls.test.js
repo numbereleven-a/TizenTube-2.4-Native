@@ -121,7 +121,10 @@ test('native integration handles seek preview, idle hiding and optional pause un
     let pendingAccount;const canceledBefore=cancelled;
     context.YouTube.player=(id,cb,current,progress,account)=>{if(account)pendingAccount=cb;else cb(null,{...info,id});};
     context.omegaOpen(info.id);
-    listeners['native-message']({data:{type:'player',state:'reconnecting',code:0,position:0,duration:200,ready:false,session:commands.filter(m=>m.command==='open').at(-1).session,audio:{http:503,serverRetries:1}}});
+    const startup503Session=commands.filter(m=>m.command==='open').at(-1).session;
+    listeners['native-message']({data:{type:'player',state:'reconnecting',code:0,position:0,duration:200,ready:false,session:startup503Session,audio:{http:503,serverRetries:1}}});
+    assert.equal(pendingAccount,undefined);
+    listeners['native-message']({data:{type:'player',state:'reconnecting',code:0,position:0,duration:200,ready:false,session:startup503Session,audio:{http:503,serverRetries:2}}});
     assert.ok(pendingAccount);key(10009);assert.equal(nodes.home.hidden,false);assert.equal(cancelled,canceledBefore+1);
     const canceledAccountOpens=commands.filter(m=>m.command==='open').length;pendingAccount(null,{...info,accountPlayer:true});assert.equal(commands.filter(m=>m.command==='open').length,canceledAccountOpens);
     nodes['search-form'].hidden=false;nodes.query.value='synthetic';nodes.query.focus();let suggestionsReply,searched;
@@ -182,6 +185,8 @@ test('native integration handles seek preview, idle hiding and optional pause un
     fbOpen=commands.filter(m=>m.command==='open').at(-1);
     assert.match(fbOpen.tracks[0].url,/v137/);
     listeners['native-message']({data:{type:'player',state:'reconnecting',code:0,position:0,duration:200,ready:false,session:fbOpen.session,audio:{http:503,serverRetries:1}}});
+    assert.match(commands.filter(m=>m.command==='open').at(-1).tracks[1].url,/a140/);
+    listeners['native-message']({data:{type:'player',state:'reconnecting',code:0,position:0,duration:200,ready:false,session:fbOpen.session,audio:{http:503,serverRetries:2}}});
     fbOpen=commands.filter(m=>m.command==='open').at(-1);
     assert.match(fbOpen.tracks[1].url,/a139/);
     context.omegaOpen('appendTest');
@@ -307,7 +312,7 @@ test('native integration handles seek preview, idle hiding and optional pause un
     assert.match(v503Open.tracks[0].url,/v137/);
     key(10009);context.omegaOpen('pausedRetry');native('playing',30);key(19);callbacks.quality([v720a,a140]);
     const qualitySession=commands.filter(m=>m.command==='open').at(-1).session;
-    listeners['native-message']({data:{type:'player',state:'reconnecting',position:0,duration:200,ready:false,session:qualitySession,audio:{http:503,serverRetries:1}}});
+    listeners['native-message']({data:{type:'player',state:'reconnecting',position:0,duration:200,ready:false,session:qualitySession,audio:{http:503,serverRetries:2}}});
     native('playing',0);
     assert.deepEqual(commands.slice(-2).map(m=>m.command),['pause','seek']);assert.equal(commands.at(-1).position,30);
     key(10009);

@@ -18,7 +18,7 @@
         var code=qrcode(0,'M');code.addData(url);code.make();var canvas=el('settings-qr'),ctx=canvas.getContext('2d'),count=code.getModuleCount(),scale=Math.floor(360/(count+8)),offset=Math.floor((360-count*scale)/2);
         canvas.hidden=false;canvas.width=canvas.height=360;ctx.fillStyle='#fff';ctx.fillRect(0,0,360,360);ctx.fillStyle='#000';for(var y=0;y<count;y++)for(var x=0;x<count;x++)if(code.isDark(y,x))ctx.fillRect(offset+x*scale,offset+y*scale,scale,scale);
     }
-    function clean(){rows=[];notice.hidden=true;el('settings-qr').hidden=true;}
+    function clean(){rows=[];notice.hidden=true;notice.scrollTop=0;el('settings-qr').hidden=true;}
     function about(index){
         clean();page='about';
         var wallet='UQCPR4mSZ_FgQ54Ng-0pHg8ZuBA3OtPQFccw9CKCyFGWBPFU';
@@ -86,7 +86,7 @@
         row('О приложении',function(){about();},'Версия, проект на GitHub и способы поддержки разработки.');
         row('Воспроизведение и сеть',playback);row('Интерфейс',interfaceSettings);
         row('Аккаунты',accounts);row('История и конфиденциальность',privacy);row('Настройки SponsorBlock',sponsor);
-        row('Диагностика',function(){clean();page='diagnostics';row('Назад',main);render('Диагностика');notice.hidden=false;notice.textContent=JSON.stringify(DebugLog.read(),null,2);description.textContent=t('Локальный журнал без адресов потоков, токенов и названий просмотренных видео.');});
+        row('Диагностика',function(){clean();page='diagnostics';row('Назад',main);render('Диагностика');notice.hidden=false;notice.scrollTop=0;notice.textContent=JSON.stringify(DebugLog.read().slice().reverse(),null,2);description.textContent=t('Локальный журнал без адресов потоков, токенов и названий просмотренных видео. Сверху показаны последние события, ↓ ↑ — прокрутка.');});
         row('Сброс настроек',function(){confirmation('Сброс настроек','Будут удалены настройки приложения, все сохранённые аккаунты, позиции продолжения и локальная диагностика. История аккаунтов Google не удаляется.',function(){try{Auth.reset();location.reload();}catch(e){description.textContent=t('Не удалось выполнить сброс настроек');}});});
         render('Настройки');
     }
@@ -95,6 +95,10 @@
         if(key===10009||key===27){if(page==='main')return false;goBack();return true;}
         if(!host.contains(document.activeElement))return false;
         if(key===13){if(rows[selected])rows[selected].action();return true;}
+        if(page==='diagnostics'&&(key===38||key===40)){
+            if(key===40){notice.scrollTop=(notice.scrollTop||0)+280;return true;}
+            if((notice.scrollTop||0)>0){notice.scrollTop=Math.max(0,notice.scrollTop-280);return true;}
+        }
         if(key===38||key===40){if(key===38&&selected===0){el('settings-button').focus();return true;}focus(selected+(key===38?-1:1));return true;}
         if(key===37){if(page==='main')return false;goBack();return true;}
         if(key===39){if(rows[selected])rows[selected].action();return true;}return false;

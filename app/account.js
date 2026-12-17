@@ -85,7 +85,7 @@
         cancel:cancel,
         reset:function(){
             accounts.forEach(function(a){clearHistory(a.key);});clearHistory('guest');
-            changeSession();saved=null;accounts=[];activeKey='';['omega-account','omega-accounts','omega-active-account','omega-settings','omega-resume','omega-decipher','ttl-diagnostics','omega-search-history'].forEach(function(key){localStorage.removeItem(key);});
+            changeSession();saved=null;accounts=[];activeKey='';['omega-account','omega-accounts','omega-active-account','omega-settings','omega-resume','omega-decipher','omega-player-stamp','ttl-diagnostics','omega-search-history'].forEach(function(key){localStorage.removeItem(key);});
         },
         accounts:function(){return accounts.map(function(a){return {key:a.key,name:a.name,handle:a.handle,active:a.key===activeKey};});},
         profile:function(value){accounts.forEach(function(a){if(a.key===activeKey){a.name=value.name||'';a.handle=value.handle||'';}});try{persistAccounts();}catch(e){}},

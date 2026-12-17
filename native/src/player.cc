@@ -86,7 +86,7 @@ struct NativePlayer::Track : public pp::ElementaryStreamListener_Samsung {
     int packets = 0;
     int seek_generation = 0, worker_generation = 0;
     int pending_generation = 0;
-    bool seek_pending = false, network_failed = false;
+    bool seek_pending = false, awaiting_seek = false, network_failed = false;
     int64_t discard_before_ms = 0;
     Segment seek_segment{};
     Track(NativePlayer* p, int i) : owner(p), index(i) { pthread_mutex_init(&mutex, 0); pthread_cond_init(&changed, 0); }
@@ -100,14 +100,14 @@ struct NativePlayer::Track : public pp::ElementaryStreamListener_Samsung {
     void OnSeekData(PP_TimeTicks time) override {
         // AttachDataSource requests the initial position as well. No packets
         // have been consumed yet, so the existing input is already at zero.
-        if (live || (time == 0 && packets == 0 && seek_generation == 0 && !owner->seeking_)) { need = true; return; }
+        if (live || (time == 0 && packets == 0 && seek_generation == 0 && !owner->seeking_)) { awaiting_seek = false; need = true; return; }
         pthread_mutex_lock(&mutex);
         if (cancelled || !error.empty()) { pthread_mutex_unlock(&mutex); return; }
         if (segments.empty()) { error = "Stream has no seek index"; pthread_cond_broadcast(&changed); pthread_mutex_unlock(&mutex); return; }
         Segment s = segments.front();
         for (const auto& candidate : segments) { if (candidate.start_ms > time * 1000) break; s = candidate; }
         if (s.offset >= length) { error = "Invalid seek offset"; pthread_cond_broadcast(&changed); pthread_mutex_unlock(&mutex); return; }
-        seek_segment = s; ++seek_generation; seek_pending = true;
+        seek_segment = s; ++seek_generation; seek_pending = true; awaiting_seek = false;
         discard_before_ms = static_cast<int64_t>(time * 1000);
         input.clear(); input_at = input_bytes = 0; queue.clear(); queued_bytes = 0;
         ended = complete = false;
@@ -290,6 +290,7 @@ void NativePlayer::Command(const pp::VarDictionary& m) {
             return;
         }
         position_ = target; seeking_ = true; eos_ = false;
+        for (auto& t : tracks_) if (t) t->awaiting_seek = true;
         auto cb = callbacks_.NewCallback(&NativePlayer::SeekDone); cb.MayForce(player_.Seek(target, cb)); Status("seeking");
     }
 }
@@ -302,8 +303,10 @@ void NativePlayer::Close() {
         pthread_mutex_lock(&t->mutex); t->cancelled = true; pthread_cond_broadcast(&t->changed); pthread_mutex_unlock(&t->mutex);
     }
     auto cb = callbacks_.NewCallback(&NativePlayer::Closed); cb.MayForce(player_.Stop(cb));
+    if (closing_) pp::Module::Get()->core()->CallOnMainThread(3000, callbacks_.NewCallback(&NativePlayer::Closed));
 }
 void NativePlayer::Closed(int32_t) {
+    if (!closing_) return;
     Stop(); closing_ = false; Status("stopped");
     if (wants_open_) { pp::VarDictionary m = pending_open_; pending_open_ = pp::VarDictionary(); wants_open_ = false; Open(m); }
 }
@@ -632,9 +635,9 @@ void NativePlayer::Pump(int32_t) {
 void NativePlayer::AppendNext(int index) {
     if (!active_ || !attached_ || !tracks_[index]) return;
     Track& t = *tracks_[index];
-    if (t.appending) return;
+    if (t.appending || t.awaiting_seek) return;
     t.appending = true;
-    for (int burst = 0; burst < 16 && active_ && attached_ && tracks_[index]; ++burst) {
+    for (int burst = 0; burst < 16 && active_ && attached_ && tracks_[index] && !tracks_[index]->awaiting_seek; ++burst) {
         pthread_mutex_lock(&t.mutex);
         bool can_append = t.configured && t.need && !t.append_pending && !t.queue.empty() &&
                           t.queue.front().pts_ms <= (position_ + 15) * 1000;
@@ -721,9 +724,9 @@ void NativePlayer::Attached(int32_t code) {
     attached_ = true; Status("buffering");
 }
 void NativePlayer::Appended(int32_t code, int index) {
-    if (!active_) return;
+    if (!active_ || !tracks_[index]) return;
     Track& t = *tracks_[index];
-    if (t.pending_generation != t.seek_generation) { t.pending.data.clear(); t.append_pending = false; return; }
+    if (t.pending_generation != t.seek_generation || t.awaiting_seek) { t.pending.data.clear(); t.append_pending = false; return; }
     if (code == PP_ERROR_NOQUOTA) {
         pthread_mutex_lock(&t.mutex); t.queued_bytes += t.pending.data.size(); t.queue.push_front(std::move(t.pending)); pthread_mutex_unlock(&t.mutex);
         t.need = false;
@@ -733,7 +736,10 @@ void NativePlayer::Appended(int32_t code, int index) {
     if (code == PP_OK && t.need && !t.appending) AppendNext(index);
 }
 void NativePlayer::Operation(int32_t code) { if (code != PP_OK) { Status("operation-error", code); Stop(); } }
-void NativePlayer::SeekDone(int32_t code) { if (code != PP_OK) Operation(code); else { seeking_ = false; Status("seek-complete"); } }
+void NativePlayer::SeekDone(int32_t code) {
+    for (auto& t : tracks_) if (t) t->awaiting_seek = false;
+    if (code != PP_OK) Operation(code); else { seeking_ = false; Status("seek-complete"); }
+}
 void NativePlayer::OnTimeUpdate(PP_TimeTicks time) { if (!active_ || seeking_) return; position_ = time; Status(paused_ ? "paused" : "playing"); }
 void NativePlayer::OnEnded() { if (active_) Status("ended"); }
 void NativePlayer::OnError(PP_MediaPlayerError code) { if (!active_) return; Status("decoder-error", code); Stop(); }

@@ -3,7 +3,7 @@ test('settings navigate with the remote, persist categories and require confirma
     const nodes={};let saved=0,resets=0,reloads=0;
     const document={activeElement:null,createElement(){const n={children:[],hidden:false,appendChild(c){this.children.push(c);c.parentNode=this;},focus(){document.activeElement=this;if(this.onfocus)this.onfocus();},contains(target){return this===target||this.children.some(c=>c.contains(target));}};Object.defineProperty(n,'textContent',{set(v){this.text=v;this.children=[];},get(){return this.text;}});return n;},getElementById(id){return nodes[id]||(nodes[id]=this.createElement());}};
     document.getElementById('home').hidden=false;document.getElementById('settings').hidden=false;
-    const c={document,playerSettings:{autoplay:false,recommendations:true,language:'ru',sponsor:true,sponsorCategories:['sponsor'],sponsorMarkers:true,sponsorNotice:true},saveSettings(){saved++;return true;},Auth:{accounts:()=>[],signedIn:()=>false,reset(){resets++;}},location:{reload(){reloads++;}},DebugLog:{read:()=>[]}};
+    const c={document,playerSettings:{autoplay:false,recommendations:true,language:'ru',sponsor:true,sponsorCategories:['sponsor'],sponsorMarkers:true,sponsorNotice:true},saveSettings(){saved++;return true;},Auth:{accounts:()=>[],signedIn:()=>false,reset(){resets++;}},location:{reload(){reloads++;}},DebugLog:{read:()=>[{ms:10,event:'old'},{ms:90,event:'newest'}]}};
     vm.createContext(c);vm.runInContext(fs.readFileSync('app/settings.js','utf8'),c);c.SettingsUI.mount();c.SettingsUI.open();
     const buttons=()=>nodes['settings-options'].children,click=part=>buttons().find(b=>b.textContent.includes(part)).onclick();
     assert.equal(buttons()[0].textContent,'О приложении');
@@ -17,6 +17,16 @@ test('settings navigate with the remote, persist categories and require confirma
     document.getElementById('settings-button').focus();c.SettingsUI.key(27);assert.match(nodes['settings-heading'].textContent,/Воспроизведение/);c.SettingsUI.key(27);
     click('Настройки SponsorBlock');click('Заставки');assert.ok(c.playerSettings.sponsorCategories.includes('intro'));
     assert.match(document.activeElement.textContent,/Заставки/);c.SettingsUI.key(37);
+    click('Диагностика');
+    const shownLog=JSON.parse(nodes['settings-notice'].textContent);
+    assert.deepEqual(shownLog.map(e=>e.event),['newest','old']);
+    assert.equal(nodes['settings-notice'].scrollTop,0);
+    c.SettingsUI.key(40);assert.equal(nodes['settings-notice'].scrollTop,280);
+    c.SettingsUI.key(40);assert.equal(nodes['settings-notice'].scrollTop,560);
+    c.SettingsUI.key(38);assert.equal(nodes['settings-notice'].scrollTop,280);
+    c.SettingsUI.key(38);assert.equal(nodes['settings-notice'].scrollTop,0);
+    c.SettingsUI.key(38);assert.equal(document.activeElement,document.getElementById('settings-button'));
+    c.SettingsUI.key(27);
     click('Сброс настроек');assert.equal(document.activeElement.textContent,'Отмена');assert.equal(resets,0);
     c.SettingsUI.key(27);assert.equal(resets,0);click('Сброс настроек');click('Подтвердить');
     assert.equal(resets,1);assert.equal(reloads,1);
@@ -36,6 +46,7 @@ test('English labels and messages translate while stream numbers remain unchange
     assert.equal(c.I18n.text('Размер субтитров · Крупный'),'Caption size · Large');
     assert.equal(c.I18n.text('Перевести субтитры: Русский'),'Translate captions: Russian');
     assert.equal(c.I18n.text('Повтор видео: вкл.'),'Loop video: on');
+    assert.equal(c.I18n.text('Локальный журнал без адресов потоков, токенов и названий просмотренных видео. Сверху показаны последние события, ↓ ↑ — прокрутка.'),'Local log without stream URLs, tokens or watched video titles. Newest events are at the top; press ↓ ↑ to scroll.');
     // Excluded nodes and data-no-i18n elements must not be translated by MutationObserver.
     let observerCb;
     const mkText=v=>({nodeType:3,nodeValue:v,parentNode:null,nextSibling:null});

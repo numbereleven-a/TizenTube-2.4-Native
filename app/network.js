@@ -27,10 +27,16 @@
         if (!p) return;
         delete pending[id]; clearTimeout(p.timer);
         if (!error || (hasBody && !p.binary)) {
-            try {
-                if(p.binary){var out=new Uint8Array(p.size),offset=0;p.chunks.forEach(function(chunk){out.set(new Uint8Array(chunk),offset);offset+=chunk.byteLength;});text=out.buffer;}
-                else text = decode(p.chunks);
-            } catch (e) { if (!error) error = 'Неверная кодировка ответа'; }
+            if (p.utf8Error) {
+                if (!error) error = 'Неверная кодировка ответа';
+            } else {
+                try {
+                    if(p.binary){var out=new Uint8Array(p.size),offset=0;p.chunks.forEach(function(chunk){out.set(new Uint8Array(chunk),offset);offset+=chunk.byteLength;});text=out.buffer;}
+                    else if(!p.chunks.length)text='';
+                    else if(typeof p.chunks[0]==='string')text=p.chunks.join('');
+                    else text = decode(p.chunks);
+                } catch (e) { if (!error) error = 'Неверная кодировка ответа'; }
+            }
         }
         if(root.DebugLog && !p.quiet && (error || p.phase!=='api'||p.retried))root.DebugLog.record('network',{state:p.phase,http:p.status,ok:!error,endpoint:p.endpoint,retries:p.retried});
         p.callback(error, text, p.status, p.headers);
@@ -54,6 +60,7 @@
             timer = timeout(id, timeoutMs);
             var request = {type:'request', id:id, host:a.hostname, port:443, path:(a.pathname.charAt(0) === '/' ? '' : '/') + a.pathname + a.search,
                 method:options.method || 'GET', headers:headers, mode:root.playerSettings.tls, body:bodyBuf};
+            if(!options.binary)request.text=true;
             if(options.freshConnection)request.freshConnection=true;
             var entry = {callback:callback, chunks:[], size:0, status:0, headers:'',binary:!!options.binary,quiet:!!options.quiet,timeoutMs:timeoutMs,currentId:id,timer:timer,request:request,retried:0,phase:a.pathname.indexOf('/api/stats/playback')===0?'playback':a.pathname.indexOf('/api/stats/watchtime')===0?'watchtime':'api'};
             entry.endpoint=(/\/youtubei\/v1\/(player|search|browse|next)(?:\/|$)/.exec(a.pathname)||[])[1]||(a.hostname==='suggestqueries.google.com'?'suggest':a.hostname==='www.youtube.com'&&a.pathname==='/'?'bootstrap':a.pathname.indexOf('/s/player/')===0?'script':entry.phase);
@@ -72,11 +79,11 @@
             if (!p) return;
             if (m.type === 'headers') {p.status = m.status;p.headers=m.headers||'';}
             if (m.type === 'data') {
-                p.size += m.body.byteLength;
+                p.size += typeof m.body === 'string' ? (typeof m.bytes === 'number' ? m.bytes : m.body.length) : m.body.byteLength;
                 if (p.size > 8 * 1024 * 1024) { module.postMessage({type:'abort', id:m.id}); finish(m.id, 'Ответ слишком большой'); }
                 else p.chunks.push(m.body);
             }
-            if (m.type === 'done') finish(m.id, p.status >= 200 && p.status < 300 ? null : 'HTTP ' + p.status, true);
+            if (m.type === 'done') { if(m.utf8Error)p.utf8Error=true; finish(m.id, p.status >= 200 && p.status < 300 ? null : 'HTTP ' + p.status, true); }
             if (m.type === 'error') {
                 if(root.DebugLog && !p.quiet){var technical=String(m.error||''),number=/:\s*(-?\d+)/.exec(technical);root.DebugLog.record('network',{state:/^DNS/.test(technical)?'dns':/^TCP/.test(technical)?'tcp':/^timeout/.test(technical)?'timeout':/SSL|TLS|X509/.test(technical)?'tls':'transport',code:number?Number(number[1]):0,http:p.status,inputBytes:p.size,retries:p.retried,endpoint:p.endpoint,stage:m.stage,reused:m.reused,offset:m.sent});}
                 // Read-only YouTube POSTs can safely retry a dropped read before any HTTP

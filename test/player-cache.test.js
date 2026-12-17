@@ -49,3 +49,30 @@ test('preferAccount still tries signed client after public failure and quality o
     assert.equal(c.YouTube.select(q720,{codec:'h264',height:720})[0].height,720);
     assert.equal(requests.length,0);
 });
+test('historyTimestamp persists signatureTimestamp in localStorage to skip re-downloading player.js after restart',()=>{
+    const storage=new Map();
+    const localStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+    function loadInstance(){
+        const requests=[];
+        function XHR(){this.open=()=>{};this.send=()=>{this.responseText=fs.readFileSync('app/clients.json','utf8');this.onload();};}
+        const c={localStorage,XMLHttpRequest:XHR,NativeNet:{request:(url,options,cb)=>requests.push({url,options,cb})},Auth:{signedIn:()=>true,token:cb=>cb(null,'synthetic-access')},StreamDecipher:{timestamp:()=>0}};
+        vm.createContext(c);vm.runInContext(fs.readFileSync('app/youtube.js','utf8'),c);
+        c.YouTube.init(e=>assert.equal(e,null));requests.shift().cb(null,'"VISITOR_DATA":"synthetic"',200);
+        return {c,requests};
+    }
+    let inst=loadInstance(),tracked=null;
+    inst.c.YouTube.historyInfo({id:'synthetic01',cpn:'synthetic-cpn'},(err,tr)=>{assert.equal(err,null);tracked=tr;});
+    inst.requests.shift().cb(null,'{"player_url":"/s/player/rot1/player.js"}',200);
+    assert.match(inst.requests[0].url,/\/s\/player\/rot1\/player\.js$/);
+    inst.requests.shift().cb(null,'signatureTimestamp:20512',200);
+    inst.requests.shift().cb(null,JSON.stringify({playbackTracking:{videostatsPlaybackUrl:{baseUrl:'https://www.youtube.com/api/stats/playback?ei=1'},videostatsWatchtimeUrl:{baseUrl:'https://www.youtube.com/api/stats/watchtime?ei=1'}}}),200);
+    assert.ok(tracked);assert.ok(storage.has('omega-player-stamp'));
+    // Second app launch with empty omega-decipher must reuse saved timestamp without fetching player.js!
+    inst=loadInstance();tracked=null;
+    inst.c.YouTube.historyInfo({id:'synthetic02',cpn:'synthetic-cpn2'},(err,tr)=>{assert.equal(err,null);tracked=tr;});
+    inst.requests.shift().cb(null,'{"player_url":"/s/player/rot1/player.js"}',200);
+    assert.match(inst.requests[0].url,/youtubei\/v1\/player/);
+    assert.equal(JSON.parse(inst.requests[0].options.body).playbackContext.contentPlaybackContext.signatureTimestamp,20512);
+    inst.requests.shift().cb(null,JSON.stringify({playbackTracking:{videostatsPlaybackUrl:{baseUrl:'https://www.youtube.com/api/stats/playback?ei=2'},videostatsWatchtimeUrl:{baseUrl:'https://www.youtube.com/api/stats/watchtime?ei=2'}}}),200);
+    assert.ok(tracked);assert.equal(inst.requests.length,0);
+});

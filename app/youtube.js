@@ -1,6 +1,17 @@
 (function (root) {
     'use strict';
     var config, visitor = '', ready = false, historyStamp=0, historySource='', historyPlayerUrl='';
+    function storedStamp(url){
+        try{
+            var raw=typeof localStorage!=='undefined'&&localStorage.getItem('omega-player-stamp');
+            var data=raw?JSON.parse(raw):null;
+            if(data&&data.key===url&&typeof data.timestamp==='number'&&isFinite(data.timestamp)&&data.timestamp>0)return data.timestamp;
+        }catch(e){}
+        return 0;
+    }
+    function saveStamp(url,stamp){
+        try{if(typeof localStorage!=='undefined'&&url&&stamp>0)localStorage.setItem('omega-player-stamp',JSON.stringify({key:url,timestamp:stamp}));}catch(e){}
+    }
     function historyTimestamp(cb,force){
         if(force){historyStamp=0;historySource='';}
         if(historyStamp&&!force){cb(null,historyStamp);return;}
@@ -11,9 +22,9 @@
             try{url=match?JSON.parse('"'+match[1]+'"'):'';}catch(e){url='';}
             if(url.charAt(0)==='/')url='https://www.youtube.com'+url;
             if(!/^https:\/\/www\.youtube\.com\/s\/player\//.test(url)){cb('Не найдены параметры истории');return;}
-            var storedStamp=!force&&StreamDecipher.timestamp?StreamDecipher.timestamp(url):0;
-            if(storedStamp){historyStamp=storedStamp;historySource='';historyPlayerUrl=url;cb(null,historyStamp);return;}
-            NativeNet.request(url,{headers:headers},function(error,script){if(error){cb(error);return;}var stamp=/signatureTimestamp:(\d+)/.exec(script);if(!stamp){cb('Не найдена версия плеера истории');return;}historyStamp=Number(stamp[1]);historySource=script;historyPlayerUrl=url;cb(null,historyStamp);});
+            var cachedStamp=!force&&((StreamDecipher.timestamp&&StreamDecipher.timestamp(url))||storedStamp(url))||0;
+            if(cachedStamp){historyStamp=cachedStamp;historySource='';historyPlayerUrl=url;cb(null,historyStamp);return;}
+            NativeNet.request(url,{headers:headers},function(error,script){if(error){cb(error);return;}var stamp=/signatureTimestamp:(\d+)/.exec(script);if(!stamp){cb('Не найдена версия плеера истории');return;}historyStamp=Number(stamp[1]);historySource=script;historyPlayerUrl=url;saveStamp(url,historyStamp);cb(null,historyStamp);});
         });
     }
     function json(url, options, cb) {

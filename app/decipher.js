@@ -1,6 +1,6 @@
 (function(root){
     'use strict';
-    var worker=null,serial=0,pending=null,loaded='',memo=null,cacheRead=false;
+    var worker=null,serial=0,pending=null,loaded='',memo=null,cacheRead=false,idleTimer=null,IDLE_MS=120000;
     function cached(key){
         if(!cacheRead){cacheRead=true;try{memo=JSON.parse(localStorage.getItem('omega-decipher')||'null');}catch(e){}}
         return memo&&memo.key===key&&typeof memo.source==='string'&&memo.source.length<=4194304&&typeof memo.size==='number'&&memo.size>0&&memo.size<=8388608?memo:null;
@@ -10,8 +10,10 @@
         for(i=0;i<parts.length;i++){eq=parts[i].indexOf('=');if(eq>0)out[decodeURIComponent(parts[i].slice(0,eq))]=decodeURIComponent(parts[i].slice(eq+1));}
         return out;
     }
-    function stop(){if(worker)worker.terminate();worker=null;loaded='';}
-    function finish(error,values,code,sigValues){var job=pending;if(!job)return;pending=null;clearTimeout(job.timer);if(error){if(job.cached||(memo&&memo.key===job.key)){memo=null;try{localStorage.removeItem('omega-decipher');}catch(e){}}stop();}job.cb(error,values,code,sigValues);}
+    function clearIdle(){if(idleTimer){clearTimeout(idleTimer);idleTimer=null;}}
+    function armIdle(){clearIdle();if(worker&&!pending){idleTimer=setTimeout(function(){idleTimer=null;if(!pending)stop();},IDLE_MS);if(idleTimer&&idleTimer.unref)idleTimer.unref();}}
+    function stop(){clearIdle();if(worker)worker.terminate();worker=null;loaded='';}
+    function finish(error,values,code,sigValues){var job=pending;if(!job)return;pending=null;clearTimeout(job.timer);if(error){if(job.cached||(memo&&memo.key===job.key)){memo=null;try{localStorage.removeItem('omega-decipher');}catch(e){}}stop();}else armIdle();job.cb(error,values,code,sigValues);}
     root.StreamDecipher={timestamp:function(key){var value=cached(key);return value&&typeof value.timestamp==='number'&&isFinite(value.timestamp)&&value.timestamp>0?value.timestamp:0;},cancel:function(){if(!pending)return;clearTimeout(pending.timer);pending=null;stop();},fix:function(formats,player,key,cb,timestamp){
         var challenges=[],sigChallenges=[],parsed=[];
         try{
@@ -32,6 +34,7 @@
         if(!challenges.length&&!sigChallenges.length){cb(null,formats);return;}
         if(pending){cb('Обработка предыдущего потока ещё не завершена');return;}
         var started=Date.now(),id=++serial,prepared='';
+        clearIdle();
         if(!worker){var cache=cached(key);if(cache){prepared={source:cache.source,size:cache.size};if(timestamp&&cache.timestamp!==timestamp){cache.timestamp=timestamp;try{localStorage.setItem('omega-decipher',JSON.stringify(cache));}catch(e){}}}}
         if(root.DebugLog)DebugLog.record('decipher',{state:loaded===key?'ready':prepared?'cached':'prepare',inputBytes:prepared?prepared.source.length:0});
         try{

@@ -177,10 +177,28 @@ test('network retries a safe pre-request failure once and completes the API resp
     c.NativeNet.receive({id:36,type:'data',body:new Uint8Array([1,2,3]).buffer});
     c.NativeNet.receive({id:36,type:'done'});
     assert.equal(results.length,12);assert.equal(results[11][0],null);
+    // Native UTF-8 text chunks bypass JS decode() and report utf8Error without masking HTTP errors.
+    c.NativeNet.request('https://www.youtube.com/s/player/synthetic/base.js',{headers:{}},(...args)=>results.push(args));
+    assert.equal(sent.at(-1).text,true);
+    const beforeNativeDecode=c.decodeCalls;
+    c.NativeNet.receive({id:37,type:'headers',status:200});
+    c.NativeNet.receive({id:37,type:'data',body:'Привет, ',bytes:14});
+    c.NativeNet.receive({id:37,type:'data',body:'мир!',bytes:7});
+    c.NativeNet.receive({id:37,type:'done'});
+    assert.equal(c.decodeCalls,beforeNativeDecode);
+    assert.equal(results[12][0],null);assert.equal(results[12][1],'Привет, мир!');
+    c.NativeNet.request('https://example.test/bad-utf8',{headers:{}},(...args)=>results.push(args));
+    c.NativeNet.receive({id:38,type:'headers',status:200});
+    c.NativeNet.receive({id:38,type:'done',utf8Error:true});
+    assert.equal(results[13][0],'Неверная кодировка ответа');
+    c.NativeNet.request('https://example.test/bad-utf8-500',{headers:{}},(...args)=>results.push(args));
+    c.NativeNet.receive({id:39,type:'headers',status:500});
+    c.NativeNet.receive({id:39,type:'done',utf8Error:true});
+    assert.equal(results[14][0],'HTTP 500');
     // Detaching native module (crash) immediately fails all pending requests.
     c.NativeNet.request('https://www.youtube.com/youtubei/v1/search',{method:'POST',body:'{}'},(...args)=>results.push(args));
     c.NativeNet.attach(null);
-    assert.equal(results.length,13);assert.match(results[12][0],/Нативный модуль недоступен/);
+    assert.equal(results.length,16);assert.match(results[15][0],/Нативный модуль недоступен/);
 });
 
 test('ultrawide quality uses YouTube labels and exposes higher VP9 tiers without AV1',()=>{
