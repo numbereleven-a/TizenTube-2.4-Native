@@ -317,16 +317,16 @@
                 var refreshTrack = (m.state === 'audio-error' || audioReconnecting503) ? 1 : 0;
                 var refreshCode = (videoReconnecting503 || audioReconnecting503) ? 503 : m.code;
                 streamRefreshes++;
-                var refreshAccount = !!video.accountPlayer || (refreshCode === 503 && streamRefreshes >= 2 && root.Auth && root.Auth.signedIn());
+                var refreshAccount = !!video.accountPlayer || ((refreshCode === 503 || refreshCode === 403) && streamRefreshes >= 2 && root.Auth && root.Auth.signedIn());
                 DebugLog.record('metadata', {state: refreshTrack ? 'audio-stream-refresh' : 'video-stream-refresh', code: refreshCode});
                 toast('Переподключение потока…');
                 open(video.id, video.title, refreshAccount, true, null, refreshTrack, refreshCode);
                 return;
             }
-            if((m.state==='video-error'||m.state==='audio-error')&&(!nativePlayable||m.code===503)&&video&&!video.isLive){
+            if((m.state==='video-error'||m.state==='audio-error')&&(!nativePlayable||m.code===503||m.code===403)&&video&&!video.isLive){
                 var bothDeadHost=!nativePlayable&&m.code===0&&m.video&&m.audio&&!m.video.tls&&!m.audio.tls&&!m.video.http&&!m.audio.http;
                 if(!bothDeadHost&&tryFormatFallback(video,m.state==='audio-error'?1:0,m.code))return;
-                if(!video.accountPlayer&&Auth.signedIn()){var clientTrack=m.state==='audio-error'?1:0;DebugLog.record('metadata',{state:clientTrack?'audio-client-fallback':'video-client-fallback',code:m.code||0});open(video.id,video.title,true,false,null,clientTrack,m.code||0);return;}
+                if(!video.accountPlayer&&root.Auth&&Auth.signedIn()){var clientTrack=m.state==='audio-error'?1:0;DebugLog.record('metadata',{state:clientTrack?'audio-client-fallback':'video-client-fallback',code:m.code||0});open(video.id,video.title,true,false,null,clientTrack,m.code||0);return;}
                 if(bothDeadHost&&tryFormatFallback(video,m.state==='audio-error'?1:0,m.code))return;
             }
             if (m.code === -12 && (m.state === 'video-append-error' || m.state === 'audio-append-error') &&
