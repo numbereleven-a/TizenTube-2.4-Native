@@ -405,6 +405,18 @@
         searching:function(){searchQuery='';searchFilter='';syncSearchFilterChips();active='search';reset();panels();},
         results:function(items){render(items,false);focus(el('results').querySelector('button'));},
         remember:function(){lastFocus=document.activeElement;cancelHold();clearImages();},
+        prompt:function(actions){
+            if(!Array.isArray(actions)||!actions.length||el('home').hidden)return;
+            cancelHold();
+            cardMenuCard=document.activeElement&&document.activeElement!==document.body?document.activeElement:lastFocus;
+            var host=el('card-menu');host.textContent='';host.hidden=false;
+            actions.forEach(function(item){
+                var b=document.createElement('button');b.type='button';b.textContent=item.label;
+                b.onclick=function(){closeCardMenu();if(item.action)item.action();};
+                host.appendChild(b);
+            });
+            focus(host.firstChild);
+        },
         restore:function(){if(authDirty){authDirty=false;if(active==='account')account();else select('home',true,true);return;}if(lastFocus && document.documentElement.contains(lastFocus))focus(lastFocus);else rail(true);},
         back:function(){if(!el('card-menu').hidden){closeCardMenu();return true;}if(active==='channel'){var previous=channelBack;channelBack=null;if(previous&&previous.query)root.Shell.search(previous.query,previous.filter);else select(previous?previous.id:'home');return true;}if(active==='channels'){select('subscriptions');focus(el('my-channels'));return true;}if(!railFocus){if(active==='account'){Auth.cancel();clearLogin();account();}rail(true);return true;}return false;},
         key:function(e){

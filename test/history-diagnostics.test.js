@@ -147,4 +147,7 @@ test('diagnostics survives restart, bounds storage and accepts only safe typed f
     for(let i=0;i<200;i++)log.record('seek',{position:i});assert.equal(log.read().length,160);
     writes=0;log.player({state:'playing',video:{http:200},audio:{http:200}});
     assert.equal(writes,1);assert.deepEqual(JSON.parse(stored).entries.slice(-3).map(r=>r.event),['player','network','network']);
+    log.record('launch',{launch:3,state:'ready',stage:'prepare',elapsed:2.45,reason:'unplayable',cacheHit:true,url:'https://secret.test/'});
+    const last=log.read().at(-1);
+    assert.equal(last.event,'launch');assert.equal(last.launch,3);assert.equal(last.elapsed,2.45);assert.equal(last.reason,'unplayable');assert.equal(last.cacheHit,true);assert.equal(last.url,undefined);
 });

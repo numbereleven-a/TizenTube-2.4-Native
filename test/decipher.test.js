@@ -43,7 +43,7 @@ test('Cancelling decipher terminates the pending job and allows the next video',
 test('only prepared public code is persisted and reused after restarting for the same player',()=>{
     const storage=new Map(),workers=[];const localStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
     function load(){const c=vm.createContext({localStorage,setTimeout,clearTimeout,Worker:function(){workers.push(this);this.postMessage=m=>this.request=m;this.terminate=()=>{};}});vm.runInContext(fs.readFileSync('app/decipher.js','utf8'),c);return c;}
-    const prepared={source:'packed-public-code',size:16};let c=load();
+    const prepared={v:2,source:'packed-public-code',size:16};let c=load();
     c.StreamDecipher.fix([{url:'https://example.test/media?n=private-challenge'}],'public script','player-a',e=>assert.equal(e,null),12345);
     workers[0].onmessage({data:{id:workers[0].request.id,ok:true,values:['private-result'],prepared}});
     assert.doesNotMatch(storage.get('omega-decipher'),/private-|media\?/);
@@ -79,7 +79,7 @@ test('signatureCipher deciphers both sig and n without mutating formats on error
     // Retry succeeds and builds final URLs
     err=null;
     c.StreamDecipher.fix(formats,'script','player-s',e=>{err=e;},999);
-    workers[1].onmessage({data:{id:workers[1].request.id,ok:true,values:['decN1'],sigValues:['decSig1','decSig2'],prepared:{source:'packed',size:16}}});
+    workers[1].onmessage({data:{id:workers[1].request.id,ok:true,values:['decN1'],sigValues:['decSig1','decSig2'],prepared:{v:2,source:'packed',size:16}}});
     assert.equal(err,null);
     assert.equal(formats[0].url,'https://media.example.test/v?n=decN1&x=1&sig=decSig1');
     assert.equal(formats[1].url,'https://media.example.test/a?n=decN1&signature=decSig2');
@@ -123,4 +123,58 @@ test('idle decipher worker terminates after inactivity timeout and cancels timer
     const idle2=[...timers.entries()].find(([,t])=>t.ms===120000);
     assert.ok(idle2);idle2[1].cb();
     assert.equal(workers[0].terminated,true);
+});
+test('v2 pack/unpack handles Unicode and ASCII, single-pass extracts n+sig, and cachedMeta/invalidate work',()=>{
+    const messages=[];
+    let jscCalls=0,lastRequests=null;
+    const both="_result.n=function(v){return 'n:'+v;};_result.sig=function(v){return 's:'+v;};";
+    const w=vm.createContext({
+        self:{postMessage:m=>messages.push(m)},
+        decipherPhase:1,
+        jsc:req=>{jscCalls++;lastRequests=req.requests;return {preprocessed_player:both,responses:[{type:'result'}]};}
+    });
+    vm.runInContext(fs.readFileSync('scripts/decipher-worker.js','utf8'),w);
+    // 1. v2 pack/unpack round-trips ASCII, odd length, \x7f, Cyrillic, and surrogate-pair emoji cleanly
+    const samples=['a','ab','abc\x7fdef',"var s='Привет 🌍 — тест \\x7f';\nreturn s;",'var x="\\u0000\\u007f\\u0080\\u07ff\\u0800\\uffff";'];
+    for(const sample of samples){
+        const packed=w.packDecipher(sample);
+        assert.equal(packed.v,2);
+        assert.equal(w.unpackDecipher(packed),sample);
+    }
+    assert.throws(()=>w.unpackDecipher({v:2,source:'x',size:999}),/Invalid prepared program/);
+    // 2. Single-pass extraction requests both n and sig even on n-only call and reports exact path
+    w.self.onmessage({data:{id:1,key:'https://www.youtube.com/s/player/aaaa1111/tv-player-ias.vflset/tv-player-ias.js',player:'raw',prepared:'',challenges:['c1'],sigChallenges:[]}});
+    assert.equal(jscCalls,1);
+    assert.deepEqual(Array.from(lastRequests,r=>r.type),['n','sig']);
+    assert.equal(messages[0].ok,true);assert.equal(messages[0].path,'extracted');assert.equal(messages[0].hasSig,true);assert.equal(messages[0].prepared.v,2);
+    // Warm mem-ready handles sig without re-extracting
+    w.self.onmessage({data:{id:2,key:'https://www.youtube.com/s/player/aaaa1111/tv-player-ias.vflset/tv-player-ias.js',player:'',prepared:'',challenges:['c2'],sigChallenges:['k1']}});
+    assert.equal(jscCalls,1);assert.equal(messages[1].path,'mem-ready');assert.equal(messages[1].sigValues[0],'s:k1');
+    // Fresh worker reloads v2 prepared cache via cache-hit with sig ready
+    const messages2=[];
+    const w2=vm.createContext({self:{postMessage:m=>messages2.push(m)},decipherPhase:1,jsc:()=>{throw new Error('should not extract');}});
+    vm.runInContext(fs.readFileSync('scripts/decipher-worker.js','utf8'),w2);
+    w2.self.onmessage({data:{id:3,key:'https://www.youtube.com/s/player/aaaa1111/tv-player-ias.vflset/tv-player-ias.js',player:'',prepared:messages[0].prepared,challenges:['c3'],sigChallenges:['k2']}});
+    assert.equal(messages2[0].ok,true);assert.equal(messages2[0].path,'cache-hit');assert.equal(messages2[0].sigValues[0],'s:k2');
+    // 3. StreamDecipher cachedMeta, hasCache, invalidate
+    const storage=new Map(),workers=[];
+    const key='https://www.youtube.com/s/player/aaaa1111/tv-player-ias.vflset/tv-player-ias.js';
+    const d=vm.createContext({
+        localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
+        setTimeout:()=>1,clearTimeout(){},
+        Worker:function(){workers.push(this);this.postMessage=m=>this.request=m;this.terminate=()=>this.terminated=true;}
+    });
+    vm.runInContext(fs.readFileSync('app/decipher.js','utf8'),d);
+    assert.equal(d.StreamDecipher.cachedMeta(),null);assert.equal(d.StreamDecipher.hasCache(key),false);
+    d.StreamDecipher.fix([{url:'https://example.test/v?n=x'}],'raw',key,e=>assert.equal(e,null),20802);
+    workers[0].onmessage({data:{id:workers[0].request.id,ok:true,values:['x1'],sigValues:[],path:'extracted',hasSig:true,prepared:{source:'ok',size:4,v:2}}});
+    assert.deepEqual({...d.StreamDecipher.cachedMeta()},{key,timestamp:20802,hasSig:true,v:2});
+    assert.equal(d.StreamDecipher.hasCache(key),true);
+    d.StreamDecipher.invalidate();
+    assert.equal(d.StreamDecipher.cachedMeta(),null);assert.equal(storage.has('omega-decipher'),false);assert.equal(workers[0].terminated,true);
+    // 4. Obsolete v1 cache (missing v or v:1) is ignored without failing worker
+    storage.set('omega-decipher',JSON.stringify({key,source:'legacy-v1',size:16,timestamp:20801}));
+    const dLegacy=vm.createContext({localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},setTimeout:()=>1,clearTimeout(){},Worker:function(){}});
+    vm.runInContext(fs.readFileSync('app/decipher.js','utf8'),dLegacy);
+    assert.equal(dLegacy.StreamDecipher.cachedMeta(),null);assert.equal(dLegacy.StreamDecipher.hasCache(key),false);assert.equal(dLegacy.StreamDecipher.timestamp(key),0);
 });

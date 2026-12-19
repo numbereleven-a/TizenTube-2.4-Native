@@ -76,3 +76,72 @@ test('historyTimestamp persists signatureTimestamp in localStorage to skip re-do
     inst.requests.shift().cb(null,JSON.stringify({playbackTracking:{videostatsPlaybackUrl:{baseUrl:'https://www.youtube.com/api/stats/playback?ei=2'},videostatsWatchtimeUrl:{baseUrl:'https://www.youtube.com/api/stats/watchtime?ei=2'}}}),200);
     assert.ok(tracked);assert.equal(inst.requests.length,0);
 });
+test('pinned decipher cache skips /tv across restarts, retries once if rejected, and re-requests /player on A/B URL change',()=>{
+    function makeEnv(decipher){
+        const requests=[],logs=[];
+        function XHR(){this.open=()=>{};this.send=()=>{this.responseText=fs.readFileSync('app/clients.json','utf8');this.onload();};}
+        const storage=new Map();
+        const c={
+            localStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
+            DebugLog:{record:(e,d)=>logs.push({e,...d})},
+            XMLHttpRequest:XHR,
+            NativeNet:{request:(url,options,cb)=>requests.push({url,options,cb})},
+            Auth:{signedIn:()=>true,token:cb=>cb(null,'synthetic-access')},
+            StreamDecipher:decipher
+        };
+        vm.createContext(c);vm.runInContext(fs.readFileSync('app/youtube.js','utf8'),c);
+        c.YouTube.init(e=>assert.equal(e,null));requests.shift().cb(null,'"VISITOR_DATA":"synthetic"',200);
+        return {c,requests,logs,storage};
+    }
+    // 1. Pinned cachedMeta skips /tv and player.js completely!
+    const pinnedKey='https://www.youtube.com/s/player/pinned11/tv-player-ias.vflset/tv-player-ias.js';
+    const env1=makeEnv({
+        cachedMeta:()=>({key:pinnedKey,timestamp:20802,hasSig:true,v:2}),
+        hasCache:k=>k===pinnedKey,
+        timestamp:k=>k===pinnedKey?20802:0,
+        fix(formats,source,key,cb){assert.equal(key,pinnedKey);assert.equal(source,'');formats[0].url='https://example.test/v?n=ok';cb(null);}
+    });
+    let info1=null;
+    env1.c.YouTube.player('kids0000001',(e,i)=>{assert.equal(e,null);info1=i;});
+    env1.requests.shift().cb(null,JSON.stringify({playabilityStatus:{status:'UNPLAYABLE'}}),200);
+    // Next request must go STRAIGHT to TVHTML5 /player (NO /tv fetch!)
+    assert.match(env1.requests[0].url,/youtubei\/v1\/player/);
+    assert.equal(JSON.parse(env1.requests[0].options.body).playbackContext.contentPlaybackContext.signatureTimestamp,20802);
+    env1.requests.shift().cb(null,JSON.stringify({playabilityStatus:{status:'OK'},streamingData:{adaptiveFormats:[{url:'https://example.test/v?n=raw'}]},videoDetails:{lengthSeconds:'60'}}),200);
+    assert.equal(info1.formats[0].url,'https://example.test/v?n=ok');
+    assert.equal(env1.requests.length,0);
+    // 2. If cache rebuild switches player_url AND signatureTimestamp (YouTube A/B), re-POSTs /player before decipher!
+    const transforms=[],invalidated=[];
+    let meta={key:pinnedKey,timestamp:20802,hasSig:true,v:2};
+    const env2=makeEnv({
+        cachedMeta:()=>meta,
+        hasCache:k=>!!(meta&&meta.key===k),
+        timestamp:k=>meta&&meta.key===k?meta.timestamp:0,
+        invalidate(){invalidated.push(true);meta=null;},
+        fix(formats,source,key,cb,stamp){
+            transforms.push({source,key,stamp,url:formats[0].url});
+            if(!source){cb('Cache damaged');return;}
+            formats[0].url=formats[0].url+'&fixed='+stamp;cb(null);
+        }
+    });
+    let info2=null;
+    env2.c.YouTube.player('kids0000002',(e,i)=>{assert.equal(e,null);info2=i;});
+    env2.requests.shift().cb(null,JSON.stringify({playabilityStatus:{status:'UNPLAYABLE'}}),200);
+    env2.requests.shift().cb(null,JSON.stringify({playabilityStatus:{status:'OK'},streamingData:{adaptiveFormats:[{url:'https://example.test/v20802?n=old'}]},videoDetails:{lengthSeconds:'60'}}),200);
+    // Cache failed -> fetches /tv which rolls a NEW hash & stamp (20805)!
+    assert.match(env2.requests[0].url,/youtube\.com\/tv$/);
+    env2.requests.shift().cb(null,'{"player_url":"/s/player/newab222/tv-player-ias.vflset/tv-player-ias.js"}',200);
+    assert.match(env2.requests[0].url,/\/s\/player\/newab222\//);
+    env2.requests.shift().cb(null,'signatureTimestamp:20805',200);
+    // Must re-POST TVHTML5 /player with 20805 so URLs match the new player script!
+    assert.match(env2.requests[0].url,/youtubei\/v1\/player/);
+    assert.equal(JSON.parse(env2.requests[0].options.body).playbackContext.contentPlaybackContext.signatureTimestamp,20805);
+    env2.requests.shift().cb(null,JSON.stringify({playabilityStatus:{status:'OK'},streamingData:{adaptiveFormats:[{url:'https://example.test/v20805?n=fresh'}]},videoDetails:{lengthSeconds:'60'}}),200);
+    assert.equal(transforms.length,2);
+    assert.equal(transforms[1].stamp,20805);
+    assert.match(info2.formats[0].url,/v20805.*fixed=20805/);
+    assert.equal(env2.requests.length,0);
+    // 3. resetPlayerCache invalidates decipher and clears stamp
+    env2.c.YouTube.resetPlayerCache();
+    assert.equal(invalidated.length,1);
+});

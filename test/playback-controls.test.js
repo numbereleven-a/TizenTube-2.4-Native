@@ -454,3 +454,62 @@ test('failed related video restores home, in-player loading blocks hidden home k
     context.omegaOpen('synthetic01');
     assert.equal(commands.filter(m=>m.command==='open').length,opensBefore);
 });
+test('startup elapsed ticker, 120s timeout Retry/Back prompt, and startup 403 player-cache self-heal',()=>{
+    const nodes={},commands=[],timers=new Map(),listeners={},storage={},logs=[];
+    let timerId=0,now=100000,cancelled=0,resetCalls=0,promptActions=null,pendingCb=null,stageCb=null;
+    const document={activeElement:null,createElement(){const n={style:{},hidden:false,children:[],events:{},postMessage:m=>commands.push({...m}),focus(){document.activeElement=this;},appendChild(c){this.children.push(c);},addEventListener(t,cb){this.events[t]=cb;},click(){if(this.onclick)this.onclick();},querySelectorAll:()=>[]};return n;},getElementById(id){return nodes[id]||(nodes[id]=this.createElement());},addEventListener:(t,cb)=>listeners[t]=cb};
+    document.getElementById('native-container').addEventListener=(t,cb)=>listeners['native-'+t]=cb;
+    document.getElementById('search-suggestions').hidden=true;
+    storage['omega-resume:guest']=JSON.stringify([['kidsVid0001',123]]);
+    const info={id:'kidsVid0001',cpn:'cpn1',title:'Kids',duration:300,userAgent:'ua',accountPlayer:true,formats:[{url:'https://example.test/v',contentLength:'100'}]},pair=[{itag:248,height:1080,fps:30,url:'https://example.test/v',contentLength:'100'},{itag:140,url:'https://example.test/a',contentLength:'100'}];
+    const context={
+        Date:{now:()=>now},
+        document,
+        localStorage:{getItem:k=>storage[k]||null,setItem:(k,v)=>storage[k]=v,removeItem:k=>delete storage[k]},
+        setTimeout:(cb,delay)=>{timers.set(++timerId,{cb,delay});return timerId;},
+        clearTimeout:id=>timers.delete(id),
+        SponsorBlock:function(){this.loadSerial=0;this.reset=function(){};this.load=function(){};this.tick=function(){};},
+        NativeNet:{attach(){},receive(){}},
+        Auth:{signedIn:()=>true,localProfile:()=>'guest'},
+        Shell:{ready(){},remember(){},restore(){},results(){},key(){return false;},prompt(actions){promptActions=actions;}},
+        PlaybackControls:{start(){},dismiss(){},stop(){},tick(){},key(){return false;}},
+        YouTube:{codec:()=>'vp9',qualityLabel:f=>f.height+'p',init:cb=>cb(null),resetPlayerCache(){resetCalls++;},player:(id,cb,cur,onStage)=>{pendingCb=cb;stageCb=onStage;},select:()=>pair},
+        DebugLog:{record:(e,d)=>logs.push({e,...d}),active(){},player(){}},
+        WatchHistory:{start(){},stop(){},tick(){}},
+        StreamDecipher:{cancel(){cancelled++;}}
+    };
+    vm.createContext(context);vm.runInContext(fs.readFileSync('app/app.js','utf8'),context);
+    listeners['native-message']({data:{type:'ready',ok:true,nativePlayer:true,elementaryStreams:true}});
+    // 1. Live 1s elapsed seconds updates during prepare
+    context.omegaOpen('kidsVid0001','Kids');
+    stageCb('prepare');
+    assert.match(nodes.status.textContent,/Подготовка видео/);
+    now+=5000;
+    const tick=[...timers.entries()].find(([,t])=>t.delay===1000);
+    assert.ok(tick);timers.delete(tick[0]);tick[1].cb();
+    assert.match(nodes.status.textContent,/Подготовка видео… 5 с · Назад — отменить/);
+    // 2. 120s timeout cancels decipher, preserves resume position, ignores stale reply, and offers Retry/Back
+    const staleReply=pendingCb;
+    now+=115000;
+    const deadline=[...timers.entries()].find(([,t])=>t.delay===120000);
+    assert.ok(deadline);timers.delete(deadline[0]);deadline[1].cb();
+    assert.equal(cancelled,1);
+    assert.equal(JSON.parse(storage['omega-resume:guest'])[0][1],123);
+    assert.ok(promptActions && promptActions.length===2);
+    assert.equal(promptActions[0].label,'Повторить');
+    assert.equal(logs.some(l=>l.e==='launch'&&l.state==='timeout'&&l.stage==='prepare'),true);
+    const opensBeforeStale=commands.filter(m=>m.command==='open').length;
+    staleReply(null,info);
+    assert.equal(commands.filter(m=>m.command==='open').length,opensBeforeStale);
+    // 3. Clicking Retry starts a fresh launch; startup 403 on accountPlayer resets player cache once
+    let calls=0;
+    context.YouTube.player=(id,cb)=>{calls++;cb(null,info);};
+    promptActions[0].action();
+    assert.equal(calls,1);
+    const firstSession=commands.filter(m=>m.command==='open').at(-1).session;
+    listeners['native-message']({data:{type:'player',state:'video-error',code:403,position:0,duration:300,ready:false,session:firstSession}});
+    assert.equal(resetCalls,1);assert.equal(calls,2);
+    const secondSession=commands.filter(m=>m.command==='open').at(-1).session;
+    listeners['native-message']({data:{type:'player',state:'playing',position:0,duration:300,ready:true,session:secondSession}});
+    assert.equal(logs.some(l=>l.e==='launch'&&l.state==='ready'),true);
+});
