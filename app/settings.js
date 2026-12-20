@@ -18,7 +18,7 @@
         var code=qrcode(0,'M');code.addData(url);code.make();var canvas=el('settings-qr'),ctx=canvas.getContext('2d'),count=code.getModuleCount(),scale=Math.floor(360/(count+8)),offset=Math.floor((360-count*scale)/2);
         canvas.hidden=false;canvas.width=canvas.height=360;ctx.fillStyle='#fff';ctx.fillRect(0,0,360,360);ctx.fillStyle='#000';for(var y=0;y<count;y++)for(var x=0;x<count;x++)if(code.isDark(y,x))ctx.fillRect(offset+x*scale,offset+y*scale,scale,scale);
     }
-    function clean(){rows=[];notice.hidden=true;notice.scrollTop=0;el('settings-qr').hidden=true;}
+    function clean(){rows=[];notice.hidden=true;notice.scrollTop=0;el('settings-qr').hidden=true;var layout=el('settings-layout');if(layout)layout.className='';}
     function about(index){
         clean();page='about';
         var wallet='UQCPR4mSZ_FgQ54Ng-0pHg8ZuBA3OtPQFccw9CKCyFGWBPFU';
@@ -82,11 +82,52 @@
         row('Язык · '+(playerSettings.language==='en'?'English':'Русский'),function(){choose('Язык','language',[['ru','Русский'],['en','English']],'Кнопки и текст приложения. После изменения приложение перезагрузится.');});
         render('Интерфейс');
     }
+    function pad(str,len,right){str=String(str);while(str.length<len)str=right?str+' ':' '+str;return str;}
+    function num(v){return Math.round(v*100)/100;}
+    function formatDiagRow(e){
+        var ts=typeof e.ms==='number'?pad((e.ms/1000).toFixed(1)+'s',7,false):'      -';
+        var ev=pad(e.event||'',9,true),p=[];
+        if(e.event==='network'&&typeof e.code==='number'&&(e.code===0||e.code===1))p.push(e.code===0?'v':'a');
+        if(e.state)p.push(e.state);
+        if(e.stage&&e.stage!==e.state)p.push(e.stage);
+        if(e.reason)p.push(e.reason);
+        if(e.endpoint)p.push('ep='+e.endpoint);
+        if(typeof e.ok==='boolean')p.push(e.ok?'ok':'FAIL');
+        if(typeof e.code==='number'&&e.code!==0&&!(e.event==='network'&&(e.code===0||e.code===1)))p.push('code='+e.code);
+        if(typeof e.http==='number'&&e.http>0)p.push('http='+e.http);
+        if(typeof e.launch==='number')p.push('l='+e.launch);
+        if(typeof e.elapsed==='number')p.push('el='+num(e.elapsed)+'s');
+        if(typeof e.duration==='number'){
+            if(typeof e.position==='number')p.push('pos='+num(e.position)+'/'+num(e.duration));
+            else p.push('dur='+num(e.duration)+'s');
+        }else if(typeof e.position==='number')p.push('pos='+num(e.position));
+        if(typeof e.videoAhead==='number')p.push('vA='+num(e.videoAhead));
+        if(typeof e.audioAhead==='number')p.push('aA='+num(e.audioAhead));
+        if(typeof e.offset==='number'&&e.offset>0)p.push('off='+e.offset);
+        if(typeof e.queued==='number'&&e.queued>0)p.push('q='+e.queued);
+        if(typeof e.inputBytes==='number'&&e.inputBytes>0)p.push('in='+e.inputBytes);
+        if(typeof e.retries==='number'&&e.retries>0)p.push('r='+e.retries);
+        if(typeof e.httpRetries==='number'&&e.httpRetries>0)p.push('hr='+e.httpRetries);
+        if(typeof e.serverRetries==='number'&&e.serverRetries>0)p.push('sr='+e.serverRetries);
+        if(typeof e.redirects==='number'&&e.redirects>0)p.push('red='+e.redirects);
+        if(e.reused===true)p.push('reused');
+        if(typeof e.cacheHit==='boolean')p.push(e.cacheHit?'hit':'miss');
+        if(typeof e.total==='number')p.push((e.direct||0)+'/'+(e.sized||0)+'/'+e.total+' v='+(e.video||0)+' a='+(e.audio||0));
+        if(typeof e.line==='number')p.push('line='+e.line);
+        return ts+'  '+ev+(p.length?'  '+p.join(' '):'');
+    }
+    function formatDiagLog(items){
+        var ver=(el('app-version')&&el('app-version').textContent)||'TizenTube-2.4-Native';
+        var hdr=ver+' | '+(playerSettings.codec||'h264')+' '+(playerSettings.height||1080)+'p | tls:'+(playerSettings.tls||'auto')+' | audio:'+(playerSettings.audioTrack||'auto')+' | '+(playerSettings.language||'ru')+' | diag:'+(playerSettings.diagnostics?'on':'off')+' | '+items.length;
+        return [hdr].concat(items.slice().reverse().map(formatDiagRow)).join('\n');
+    }
     function diagnosticsLog(){
-        clean();page='diagnostics';row('Назад',diagnosticsMenu);render('Диагностика');
+        clean();page='diagnostics';
+        var layout=el('settings-layout');if(layout)layout.className='wide-log';
+        row('Назад',diagnosticsMenu);render('Диагностика');
         notice.hidden=false;notice.scrollTop=0;
         var items=root.DebugLog?DebugLog.read():[];
-        notice.textContent=items.length?JSON.stringify(items.slice().reverse(),null,2):t('Записей диагностики нет.');
+        notice.textContent=items.length?formatDiagLog(items):t('Записей диагностики нет.');
         description.textContent=t('Локальный журнал без адресов потоков, токенов и названий просмотренных видео. Сверху показаны последние события, ↓ ↑ — прокрутка.');
     }
     function diagnosticsMenu(){
@@ -115,8 +156,8 @@
         if(!host.contains(document.activeElement))return false;
         if(key===13){if(rows[selected])rows[selected].action();return true;}
         if(page==='diagnostics'&&(key===38||key===40)){
-            if(key===40){notice.scrollTop=(notice.scrollTop||0)+280;return true;}
-            if((notice.scrollTop||0)>0){notice.scrollTop=Math.max(0,notice.scrollTop-280);return true;}
+            if(key===40){notice.scrollTop=(notice.scrollTop||0)+620;return true;}
+            if((notice.scrollTop||0)>0){notice.scrollTop=Math.max(0,notice.scrollTop-620);return true;}
         }
         if(key===38||key===40){if(key===38&&selected===0){el('settings-button').focus();return true;}focus(selected+(key===38?-1:1));return true;}
         if(key===37){if(page==='main')return false;goBack();return true;}
