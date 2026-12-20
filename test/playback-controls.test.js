@@ -644,3 +644,59 @@ test('jump menu hides forward steps longer than video, seek-past-end never locks
     callbacks.chapter(1679.9);
     assert.equal(commands.at(-1).command,'seek');assert.equal(commands.at(-1).position,1678);
 });
+test('dead CDN host switches to YouTube mn fallback without cycling dead qualities, and HUD stays visible while buffering',()=>{
+    const nodes={},commands=[],timers=new Map(),listeners={},storage={};
+    let timerId=0;
+    const document={hidden:false,activeElement:null,createElement(){const n={style:{},hidden:false,children:[],events:{},postMessage:m=>commands.push({...m}),focus(){document.activeElement=this;},appendChild(c){this.children.push(c);c.parentNode=this;},contains(t){return this===t||this.children.some(c=>c.contains(t));},addEventListener(t,cb){this.events[t]=cb;},click(){if(this.onclick)this.onclick();},querySelectorAll:()=>[]};return n;},getElementById(id){return nodes[id]||(nodes[id]=this.createElement());},addEventListener:(t,cb)=>listeners[t]=cb};
+    document.getElementById('native-container').addEventListener=(t,cb)=>listeners['native-'+t]=cb;
+    document.getElementById('search-suggestions').hidden=true;
+    const v1={itag:248,height:1080,width:1920,fps:30,url:'https://rr4---sn-dead1.googlevideo.com/videoplayback?fvip=5&mn=sn-dead1%2Csn-good2&itag=248',contentLength:'100'};
+    const v2={itag:137,height:1080,width:1920,fps:30,url:'https://rr4---sn-dead1.googlevideo.com/videoplayback?fvip=5&mn=sn-dead1%2Csn-good2&itag=137',contentLength:'100'};
+    const a1={itag:140,url:'https://rr4---sn-dead1.googlevideo.com/videoplayback?fvip=5&mn=sn-dead1%2Csn-good2&itag=140',contentLength:'100'};
+    const info={id:'deadHost001',cpn:'cpn1',title:'Dead Host',duration:300,userAgent:'ua',accountPlayer:true,formats:[v1,v2,a1]};
+    const yt=vm.createContext({});vm.runInContext(fs.readFileSync('app/youtube.js','utf8'),yt);
+    const context={
+        document,localStorage:{getItem:k=>storage[k]||null,setItem:(k,v)=>storage[k]=v,removeItem:k=>delete storage[k]},
+        setTimeout:(cb,delay)=>{timers.set(++timerId,{cb,delay});return timerId;},clearTimeout:id=>timers.delete(id),
+        SponsorBlock:function(){this.loadSerial=0;this.reset=function(){};this.load=function(){};this.tick=function(){};},
+        NativeNet:{attach(){},receive(){}},Auth:{signedIn:()=>true,localProfile:()=>'guest'},
+        Shell:{ready(){},remember(){},restore(){},results(){},key(){return false;}},
+        PlaybackControls:{start(){},dismiss(){},stop(){},tick(){},key(){return false;}},
+        YouTube:{codec:f=>f.itag===248?'vp9':'h264',qualityLabel:f=>f.height+'p',fallbackHostUrl:yt.YouTube.fallbackHostUrl,init:cb=>cb(null),player:(id,cb)=>cb(null,{...info,formats:info.formats.map(f=>({...f}))}),select:(inf,set,excl)=>[excl&&excl[248]?inf.formats[1]:inf.formats[0],inf.formats[2]]},
+        DebugLog:{record(){},active(){},player(){}},WatchHistory:{start(){},stop(){},tick(){}},StreamDecipher:{cancel(){}}
+    };
+    vm.createContext(context);vm.runInContext(fs.readFileSync('app/app.js','utf8'),context);
+    function fire(delay){const entry=[...timers].filter(([,t])=>t.delay===delay).at(-1);assert.ok(entry,'missing timer '+delay);timers.delete(entry[0]);entry[1].cb();}
+    listeners['native-message']({data:{type:'ready',ok:true,nativePlayer:true,elementaryStreams:true}});
+    context.omegaOpen('deadHost001','Dead Host');
+    const open1=commands.filter(m=>m.command==='open').at(-1);
+    assert.match(open1.tracks[0].url,/rr4---sn-dead1\.googlevideo\.com/);
+    // 1. HUD must NOT auto-hide after 5s while still loading/buffering!
+    assert.equal(nodes.hud.hidden,false);
+    fire(5000);
+    assert.equal(nodes.hud.hidden,false);
+    // 2. bothDeadHost error triggers YouTube mn host fallback (keeping 1080p VP9!)
+    listeners['native-message']({data:{type:'player',state:'video-error',code:0,position:0,duration:300,ready:false,session:open1.session,video:{http:0,tls:''},audio:{http:0,tls:''}}});
+    const open2=commands.filter(m=>m.command==='open').at(-1);
+    assert.notEqual(open2.session,open1.session);
+    assert.match(open2.tracks[0].url,/rr5---sn-good2\.googlevideo\.com.*fallback_count=1/);
+    assert.match(open2.tracks[1].url,/rr5---sn-good2\.googlevideo\.com.*fallback_count=1/);
+    assert.equal(nodes.hud.hidden,false);
+    // 3. Once playing starts, HUD hides after 5s; if mid-playback buffering occurs, HUD re-appears and stays open until playing!
+    listeners['native-message']({data:{type:'player',state:'playing',position:5,duration:300,ready:true,session:open2.session}});
+    fire(5000);assert.equal(nodes.hud.hidden,true);
+    listeners['native-message']({data:{type:'player',state:'buffering',position:5,duration:300,ready:true,session:open2.session}});
+    assert.equal(nodes.hud.hidden,false);
+    fire(5000);assert.equal(nodes.hud.hidden,false);
+    listeners['native-message']({data:{type:'player',state:'playing',position:6,duration:300,ready:true,session:open2.session}});
+    fire(5000);assert.equal(nodes.hud.hidden,true);
+    // 4. If BOTH primary and mn fallback fail with bothDeadHost, fail cleanly without looping lower qualities on the dead host
+    context.omegaOpen('deadHost001','Dead Host');
+    const oA=commands.filter(m=>m.command==='open').at(-1);
+    listeners['native-message']({data:{type:'player',state:'video-error',code:0,position:0,duration:300,ready:false,session:oA.session,video:{http:0,tls:''},audio:{http:0,tls:''}}});
+    const oB=commands.filter(m=>m.command==='open').at(-1);
+    const opensBeforeFail=commands.filter(m=>m.command==='open').length;
+    listeners['native-message']({data:{type:'player',state:'video-error',code:0,position:0,duration:300,ready:false,session:oB.session,video:{http:0,tls:''},audio:{http:0,tls:''}}});
+    assert.equal(commands.filter(m=>m.command==='open').length,opensBeforeFail);
+    assert.equal(nodes.home.hidden,false);assert.match(nodes.status.textContent,/video-error \(0\)/);
+});

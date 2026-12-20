@@ -84,6 +84,17 @@ test('format selection uses supported direct video and the default AAC language'
     mixed.push({itag:248,mimeType:'video/webm; codecs="vp9"',url:'https://example.test/vp9-1080',contentLength:'100',height:1080,fps:30,bitrate:2000});
     assert.equal(c.YouTube.select({formats:mixed},{codec:'vp9',height:1080})[0].itag,248);
     assert.equal(c.YouTube.select({formats:mixed},{codec:'h264',height:1080})[0].itag,299);
+    // fallbackHostUrl rewrites googlevideo host to secondary mn node with fvip and fallback_count
+    assert.equal(
+        c.YouTube.fallbackHostUrl('https://rr4---sn-dead1.googlevideo.com/videoplayback?fvip=5&mn=sn-dead1%2Csn-good2&itag=248'),
+        'https://rr5---sn-good2.googlevideo.com/videoplayback?fvip=5&mn=sn-dead1%2Csn-good2&itag=248&fallback_count=1'
+    );
+    assert.equal(
+        c.YouTube.fallbackHostUrl('https://rr2---sn-dead1.googlevideo.com/videoplayback?mn=sn-dead1,sn-good2&fallback_count=1'),
+        'https://rr2---sn-good2.googlevideo.com/videoplayback?mn=sn-dead1,sn-good2&fallback_count=2'
+    );
+    assert.equal(c.YouTube.fallbackHostUrl('https://example.test/videoplayback?mn=sn-a,sn-b'),'');
+    assert.equal(c.YouTube.fallbackHostUrl('https://rr4---sn-a.googlevideo.com/videoplayback?mn=sn-a,bad.host'),'');
     assert.equal(c.YouTube.select({formats},{codec:'h264',height:720}),null);
     formats.push({itag:7,mimeType:'audio/mp4; codecs="mp4a.40.2"',url:'https://example.test/surround',contentLength:'100',bitrate:512,audioChannels:6});
     assert.equal(c.YouTube.select({formats},{codec:'h264',height:1080})[1].itag,4);

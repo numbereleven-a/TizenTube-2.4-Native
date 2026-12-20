@@ -473,6 +473,20 @@
             return list;
         },
         codec:codec,
+        fallbackHostUrl:function(url){
+            var m=/^https:\/\/(rr\d+---)([a-z0-9-]+)(\.googlevideo\.com\/.+)$/i.exec(url||'');
+            if(!m)return '';
+            var mn=/[?&]mn=([^&]+)/.exec(url),nodes,alt='',i;
+            if(!mn)return '';
+            try{nodes=decodeURIComponent(mn[1]).split(',');}catch(e){return '';}
+            for(i=0;i<nodes.length;i++)if(/^[a-z0-9-]+$/i.test(nodes[i])&&nodes[i]!==m[2]){alt=nodes[i];break;}
+            if(!alt)return '';
+            var fvip=/[?&]fvip=(\d+)/.exec(url),prefix=fvip?'rr'+fvip[1]+'---':m[1];
+            var next='https://'+prefix+alt+m[3];
+            if(/[?&]fallback_count=\d+/.test(next))next=next.replace(/([?&]fallback_count=)(\d+)/,function(_,k,n){return k+(Number(n)+1);});
+            else next+=(next.indexOf('?')<0?'?':'&')+'fallback_count=1';
+            return next;
+        },
         qualityLabel:qualityLabel,
         qualities:function(info,preferred,audioTrackId){
             var levels=[],live=!!info.isLive,order=live?['h264']:preferred==='vp9'?['vp9','h264']:['h264','vp9'];

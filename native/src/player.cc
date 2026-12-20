@@ -567,7 +567,8 @@ bool NativePlayer::Network(const pp::VarDictionary& m) {
                 if(t->status==403 && t->http_retries==0 && t->range_received==0){
                     ++t->http_retries;t->host=t->base_host;t->path=t->base_path;t->redirects=0;t->retry_fresh=true;t->retry_at=pp::Module::Get()->core()->GetTimeTicks()+0.25;reconnecting=true;
                 }else if (type == "error") {
-                    int limit = (!t->header && t->offset == 0) ? 2 : 5;
+                    bool dead_initial = !t->header && t->offset == 0 && t->tls.empty() && t->status == 0;
+                    int limit = dead_initial ? 1 : (!t->header && t->offset == 0) ? 2 : 5;
                     t->host = t->base_host; t->path = t->base_path; t->redirects = 0;
                     t->header_range = t->retries >= 1 ? !t->header_range : true;
                     t->retry_fresh = true;
@@ -619,7 +620,8 @@ void NativePlayer::Pump(int32_t) {
             pthread_mutex_lock(&t.mutex);
         }
         bool fetch = !t.busy && !t.complete && (!t.live || t.head_resolved || i == 0) && t.input_bytes < kInputLimit && pp::Module::Get()->core()->GetTimeTicks() >= t.retry_at;
-        double stall_limit = t.live ? 12.0 : std::min(15.0, 6.0 + t.retries * 3.0);
+        bool dead_initial = !t.header && t.offset == 0 && t.tls.empty() && t.status == 0;
+        double stall_limit = t.live ? 12.0 : dead_initial ? 6.0 : std::min(15.0, 6.0 + t.retries * 3.0);
         int stalled = t.busy && pp::Module::Get()->core()->GetTimeTicks() - t.last_data_at > stall_limit ? t.request : 0;
         bool config = t.header && !t.configured && !t.initializing;
         if (config) t.initializing = true;
