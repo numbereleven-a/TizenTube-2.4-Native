@@ -95,6 +95,7 @@
         if(typeof e.ok==='boolean')p.push(e.ok?'ok':'FAIL');
         if(typeof e.code==='number'&&e.code!==0&&!(e.event==='network'&&(e.code===0||e.code===1)))p.push('code='+e.code);
         if(typeof e.http==='number'&&e.http>0)p.push('http='+e.http);
+        if(e.cdn)p.push('cdn='+e.cdn.toUpperCase().replace('-','>'));
         if(typeof e.launch==='number')p.push('l='+e.launch);
         if(typeof e.elapsed==='number')p.push('el='+num(e.elapsed)+'s');
         if(typeof e.duration==='number'){

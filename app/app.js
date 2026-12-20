@@ -27,7 +27,7 @@
             catch(retryError){toast('Не удалось сохранить настройки');return false;}
         }
     };
-    var native, generation = 0, video = null, currentPair = null, excludedItags = {}, formatFallbacks = 0, hostFallbackUsed = false, streamRefreshes = 0, position = 0, duration = 0, playing = false, paused = false, seeking = false, loop = false, resumeAt = null, resumePaused = false,selectedQuality=null;
+    var native, generation = 0, video = null, currentPair = null, currentCdn = '', excludedItags = {}, formatFallbacks = 0, hostFallbackUsed = false, streamRefreshes = 0, position = 0, duration = 0, playing = false, paused = false, seeking = false, loop = false, resumeAt = null, resumePaused = false,selectedQuality=null;
     var nativeReady = false, moduleReady = false, nativePlayable = false, loading = false, playerBusyState = false, hudTimer, toastTimer, seekTimer, seekGuard = null, seekTarget = null,seekOrigin=null,awaitSeekResume=false,autoResumeSeek=false,hudHeld=false;
     var suspendedVideo = null, activeSuspendItem = null, resumeTimer = null, suspendPreloading = false, pauseOnReady = false, resumeHudDelay = 0, RESUME_HUD_MS = 20000, RESUME_DELAY_MS = 1800;
     var launchSerial = 0, launchId = 0, launchStart = 0, launchStage = '', launchPrepareCold = true, launchInPlayer = false, launchTick = null, launchDeadline = null, launchPending = false, launchArgs = null, launchPlayerRefreshed = false, LAUNCH_TIMEOUT_MS = 120000;
@@ -205,7 +205,7 @@
         clearSuspend();
         if (launchPending) { DebugLog.record('launch', {launch: launchId, state: 'fail', stage: launchStage || 'loading', elapsed: elapsedLaunch()}); clearLaunch(); }
         if (loading && root.StreamDecipher && StreamDecipher.cancel) StreamDecipher.cancel();
-        rememberResume();flushResume();DebugLog.active(false);WatchHistory.stop();loading = playing = paused = loop = hudHeld = autoResumeSeek = playerBusyState = false; currentPair = null; generation++; resumeAt=null;awaitSeekResume=false;clearTimeout(hudTimer);clearTimeout(seekTimer);clearTimeout(seekGuard);seekGuard=null;seekTarget=null;clearSeekPreview();PlaybackControls.stop();syncPause();sb.reset(); command('stop'); el('home').hidden = false; el('hud').hidden = true; status(error); Shell.restore();
+        rememberResume();flushResume();DebugLog.active(false);WatchHistory.stop();loading = playing = paused = loop = hudHeld = autoResumeSeek = playerBusyState = false; currentPair = null; currentCdn = ''; generation++; resumeAt=null;awaitSeekResume=false;clearTimeout(hudTimer);clearTimeout(seekTimer);clearTimeout(seekGuard);seekGuard=null;seekTarget=null;clearSeekPreview();PlaybackControls.stop();syncPause();sb.reset(); command('stop'); el('home').hidden = false; el('hud').hidden = true; status(error); Shell.restore();
     }
     function formatPublished(value){var m=/^(\d{4})-(\d{2})-(\d{2})/.exec(value||'');if(!m)return value||'';return playerSettings.language==='en'?m[1]+'-'+m[2]+'-'+m[3]:m[3]+'.'+m[2]+'.'+m[1];}
     function renderVideoMeta(info){
@@ -218,6 +218,7 @@
     }
     function start(info,pair) {
         currentPair = pair;
+        currentCdn = YouTube.cdnCode ? YouTube.cdnCode(pair[0] && pair[0].url) : '';
         selectedQuality={codec:YouTube.codec(pair[0]),height:parseInt(YouTube.qualityLabel(pair[0]),10)||pair[0].height};
         if(pair[1]&&pair[1].audioTrack&&pair[1].audioTrack.id)selectedQuality.audioTrackId=pair[1].audioTrack.id;
         if(!el('home').hidden)Shell.remember(); video = info; position = 0; duration = info.isLive ? 0 : info.duration; playing = true; paused = seeking = nativePlayable = hudHeld = autoResumeSeek = false; playerBusyState = true;
@@ -237,8 +238,17 @@
     function toggleSponsor(){playerSettings.sponsor=!playerSettings.sponsor;saveSettings();if(video&&video.isLive){sb.enabled=false;sb.segments=[];sb.loadSerial++;el('sb-status').textContent='Прямой эфир';segments();showHud();return;}sb.enabled=playerSettings.sponsor;sb.waiting=null;sb.waitingFrom=null;
         if(sb.enabled){el('sb-status').textContent='SponsorBlock · загрузка';sb.load(video.id,generation,function(){return generation;},function(error,count){el('sb-status').textContent=error||'SponsorBlock · '+count+' фрагм.';segments();});}
         else {sb.segments=[];sb.loadSerial++;el('sb-status').textContent='SponsorBlock выключен';segments();}showHud();}
-    function controls(info){PlaybackControls.start(info,{toast:toast,reveal:showHud,meta:function(m){if(video!==info||!m)return;if(m.views)info.views=m.views;if(m.date)info.date=m.date;if(m.relativeDate)info.relativeDate=m.relativeDate;renderVideoMeta(info);},chapter:function(time){seek(time,true);},jump:function(delta){if(delta>0&&duration>0&&position+delta>=duration-2){toast('Конец видео');showHud();return;}seek(position+delta,true);},pause:togglePause,sponsor:toggleSponsor,channel:function(id){back();Shell.channel(id);},loop:function(){return loop;},toggleLoop:function(){loop=!loop;toast(loop?'Повтор видео включён':'Повтор видео выключен');return loop;},openVideo:function(item){open(item.id,item.title,false,false,item.date);},audioTrack:function(){return currentPair&&currentPair[1]&&currentPair[1].audioTrack&&currentPair[1].audioTrack.id||'';},audio:function(track){if(!currentPair||!track||!track.format)return;if(currentPair[1]===track.format||(currentPair[1].audioTrack&&currentPair[1].audioTrack.id===track.id))return;DebugLog.record('metadata',{state:'audio-switch'});if(resumeAt===null&&!info.isLive){resumeAt=position;resumePaused=paused;}generation++;command('stop');start(info,[currentPair[0],track.format]);toast('Смена аудиодорожки…');},quality:function(pair){DebugLog.record('quality');if(resumeAt===null && !info.isLive){resumeAt=position;resumePaused=paused;}generation++;command('stop');start(info,pair);toast('Смена качества…');}});}
-    function tryHostFallback(info, code) {
+    function switchServer() {
+        if (!video || loading || !nativeReady) return;
+        clearSuspend();
+        streamRefreshes = 0;
+        if (tryHostFallback(video, 0, true)) return;
+        DebugLog.record('metadata', {state: 'manual-server-refresh'});
+        toast('Запрос другого сервера…');
+        open(video.id, video.title, !!video.accountPlayer, true);
+    }
+    function controls(info){PlaybackControls.start(info,{toast:toast,reveal:showHud,meta:function(m){if(video!==info||!m)return;if(m.views)info.views=m.views;if(m.date)info.date=m.date;if(m.relativeDate)info.relativeDate=m.relativeDate;renderVideoMeta(info);},chapter:function(time){seek(time,true);},jump:function(delta){if(delta>0&&duration>0&&position+delta>=duration-2){toast('Конец видео');showHud();return;}seek(position+delta,true);},pause:togglePause,sponsor:toggleSponsor,channel:function(id){back();Shell.channel(id);},loop:function(){return loop;},toggleLoop:function(){loop=!loop;toast(loop?'Повтор видео включён':'Повтор видео выключен');return loop;},cdnLabel:function(){return currentCdn;},switchServer:switchServer,openVideo:function(item){open(item.id,item.title,false,false,item.date);},audioTrack:function(){return currentPair&&currentPair[1]&&currentPair[1].audioTrack&&currentPair[1].audioTrack.id||'';},audio:function(track){if(!currentPair||!track||!track.format)return;if(currentPair[1]===track.format||(currentPair[1].audioTrack&&currentPair[1].audioTrack.id===track.id))return;DebugLog.record('metadata',{state:'audio-switch'});if(resumeAt===null&&!info.isLive){resumeAt=position;resumePaused=paused;}generation++;command('stop');start(info,[currentPair[0],track.format]);toast('Смена аудиодорожки…');},quality:function(pair){DebugLog.record('quality');if(resumeAt===null && !info.isLive){resumeAt=position;resumePaused=paused;}generation++;command('stop');start(info,pair);toast('Смена качества…');}});}
+    function tryHostFallback(info, code, manual) {
         if (hostFallbackUsed || !info || info.isLive || !YouTube.fallbackHostUrl) return false;
         var changed = false;
         (info.formats || []).forEach(function (f) {
@@ -250,12 +260,15 @@
         hostFallbackUsed = true; excludedItags = {}; formatFallbacks = 0;
         var nextPair = YouTube.select(info, selectedQuality || playerSettings);
         if (!nextPair) return false;
-        DebugLog.record('metadata', {state: 'host-fallback', code: code || 0});
+        DebugLog.record('metadata', {state: manual ? 'manual-host-switch' : 'host-fallback', code: code || 0});
+        var wantPaused = paused && resumeAt === null;
         if (resumeAt === null && position > 0 && !info.isLive) { resumeAt = position; resumePaused = paused; }
         status('');
         if (!playing) { controls(info); DebugLog.active(true); WatchHistory.start(info); }
         generation++; command('stop'); start(info, nextPair);
-        if (!launchPending) toast('Переподключение потока…');
+        if (wantPaused && resumeAt === null) { paused = true; command('pause'); syncPause(); }
+        if (manual) toast('Переключение на запасной сервер…');
+        else if (!launchPending) toast('Переподключение потока…');
         return true;
     }
     function tryFormatFallback(info, trackIndex, code, quality) {
@@ -307,7 +320,7 @@
     function back(finished) {
         clearSuspend();
         if(loading && nativeReady && !playing){if(launchPending){DebugLog.record('launch',{launch:launchId,state:'cancel',stage:launchStage||'loading',elapsed:elapsedLaunch()});clearLaunch();}if(el('home').hidden){fail('');return;}generation++;loading=false;StreamDecipher.cancel();status('');return;}
-        if (playing) {if(launchPending){DebugLog.record('launch',{launch:launchId,state:'cancel',stage:'buffering',elapsed:elapsedLaunch()});clearLaunch();}if(finished && videoProfile===localProfile){resumeRecords=resumeRecords.filter(function(r){return r[0]!==video.id;});resumeDirty=true;}else rememberResume();flushResume(); generation++;DebugLog.record('stop');DebugLog.active(false);WatchHistory.stop();resumeAt=null;awaitSeekResume=false;autoResumeSeek=false;playerBusyState=false;hudHeld=false;loop=false;PlaybackControls.stop();command('stop'); playing = paused = loading = false; syncPause(); sb.reset(); clearTimeout(hudTimer);clearTimeout(seekTimer);clearTimeout(seekGuard);seekGuard=null; seekTarget = null;clearSeekPreview(); el('home').hidden = false; el('hud').hidden = true; status(''); Shell.restore(); }
+        if (playing) {if(launchPending){DebugLog.record('launch',{launch:launchId,state:'cancel',stage:'buffering',elapsed:elapsedLaunch()});clearLaunch();}if(finished && videoProfile===localProfile){resumeRecords=resumeRecords.filter(function(r){return r[0]!==video.id;});resumeDirty=true;}else rememberResume();flushResume(); generation++;DebugLog.record('stop');DebugLog.active(false);WatchHistory.stop();resumeAt=null;awaitSeekResume=false;autoResumeSeek=false;playerBusyState=false;hudHeld=false;loop=false;currentCdn='';PlaybackControls.stop();command('stop'); playing = paused = loading = false; syncPause(); sb.reset(); clearTimeout(hudTimer);clearTimeout(seekTimer);clearTimeout(seekGuard);seekGuard=null; seekTarget = null;clearSeekPreview(); el('home').hidden = false; el('hud').hidden = true; status(''); Shell.restore(); }
         else if(Shell.back()) return;
         else if (root.tizen) tizen.application.getCurrentApplication().exit();
     }
@@ -469,7 +482,10 @@
             if (playerBusyState && el('hud').hidden) showHud();
             else if (wasBusy && !isHudBusy() && !el('hud').hidden && !hudHeld) armHud(resumeHudDelay || 5000);
             PlaybackControls.tick(position);
-            el('media-tls').textContent=' · Видео: '+(m.video&&m.video.tls||'TLS…')+' / Аудио: '+(m.audio&&m.audio.tls||'TLS…');
+            var vCdn = YouTube.cdnTag ? YouTube.cdnTag(m.video) : '', aCdn = YouTube.cdnTag ? YouTube.cdnTag(m.audio) : '';
+            var cdnText = vCdn && aCdn && vCdn !== aCdn ? (vCdn + ' / ' + aCdn) : (vCdn || aCdn);
+            if (cdnText) currentCdn = cdnText;
+            el('media-tls').textContent=' · Видео: '+(m.video&&m.video.tls||'TLS…')+' / Аудио: '+(m.audio&&m.audio.tls||'TLS…')+(currentCdn?' · CDN: '+currentCdn:'');
             WatchHistory.tick(position,m.state==='playing' && !paused && !seeking && resumeAt===null && seekTarget===null);
             if(nativePlayable && resumeAt!==null){var targetPosition=resumeAt;resumeAt=null;if(resumePaused){paused=true;if(suspendPreloading)awaitSeekResume=true;syncPause();command('pause');}else autoResumeSeek=true;seek(targetPosition);}
             else if(nativePlayable && pauseOnReady){pauseOnReady=false;suspendPreloading=false;activeSuspendItem=null;paused=true;awaitSeekResume=true;syncPause();command('pause');if(resumeHudDelay){showHud(false,resumeHudDelay);resumeHudDelay=0;}try{el('seek-bar').focus();}catch(e){}}
@@ -477,6 +493,9 @@
             if(!nativePlayable&&((m.state==='audio-error'&&m.code===503)||(m.state==='reconnecting'&&m.audio&&m.audio.http===503&&m.audio.serverRetries>=2))&&video&&!video.isLive&&!video.accountPlayer&&Auth.signedIn()){DebugLog.record('metadata',{state:'audio-client-fallback',code:503});open(video.id,video.title,true,false,null,1,503);return;}
             var videoReconnecting503 = m.state === 'reconnecting' && m.video && m.video.http === 503 && m.video.serverRetries >= 2;
             var audioReconnecting503 = m.state === 'reconnecting' && m.audio && m.audio.http === 503 && m.audio.serverRetries >= 2 && video && !video.accountPlayer;
+            if (nativePlayable && video && !video.isLive && (videoReconnecting503 || ((m.state === 'video-error' || m.state === 'audio-error') && (m.code === 0 || (m.code === 503 && (m.state === 'video-error' || !video.accountPlayer)))))) {
+                if (tryHostFallback(video, videoReconnecting503 ? 503 : m.code)) return;
+            }
             if (nativePlayable && video && !video.isLive && streamRefreshes < 2 && (videoReconnecting503 || audioReconnecting503 || ((m.state === 'video-error' || m.state === 'audio-error') && (m.code === 0 || m.code === 403 || (m.code === 503 && (m.state === 'video-error' || !video.accountPlayer)))))) {
                 var refreshTrack = (m.state === 'audio-error' || audioReconnecting503) ? 1 : 0;
                 var refreshCode = (videoReconnecting503 || audioReconnecting503) ? 503 : m.code;
@@ -490,7 +509,7 @@
             if(!nativePlayable&&(m.state==='video-error'||m.state==='audio-error')&&m.code===403&&video&&!video.isLive&&video.accountPlayer&&!launchPlayerRefreshed&&YouTube.resetPlayerCache){launchPlayerRefreshed=true;YouTube.resetPlayerCache();DebugLog.record('metadata',{state:'player-cache-refresh',code:403});open(video.id,video.title,true,true,null,m.state==='audio-error'?1:0,403);return;}
             if((m.state==='video-error'||m.state==='audio-error')&&(!nativePlayable||m.code===503||m.code===403)&&video&&!video.isLive){
                 var bothDeadHost=!nativePlayable&&m.code===0&&m.video&&m.audio&&!m.video.tls&&!m.audio.tls&&!m.video.http&&!m.audio.http;
-                if(bothDeadHost&&tryHostFallback(video,0))return;
+                if((m.code===0||m.code===503)&&tryHostFallback(video,m.code))return;
                 if(!bothDeadHost&&tryFormatFallback(video,m.state==='audio-error'?1:0,m.code))return;
                 if(!video.accountPlayer&&root.Auth&&Auth.signedIn()){var clientTrack=m.state==='audio-error'?1:0;DebugLog.record('metadata',{state:clientTrack?'audio-client-fallback':'video-client-fallback',code:m.code||0});open(video.id,video.title,true,false,null,clientTrack,m.code||0);return;}
                 if(bothDeadHost&&!hostFallbackUsed&&tryFormatFallback(video,m.state==='audio-error'?1:0,m.code))return;

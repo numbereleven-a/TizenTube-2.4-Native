@@ -230,6 +230,8 @@ void NativePlayer::Status(const char* state, int code) {
             d.Set("http", t.status); d.Set("redirects", t.redirects); d.Set("retries", t.retries);
             d.Set("httpRetries",t.http_retries);d.Set("serverRetries",t.server_retries);d.Set("reused",t.reused);
             d.Set("tls", t.tls);
+            if (!t.host.empty()) d.Set("host", t.host);
+            if (!t.base_host.empty() && t.base_host != t.host) d.Set("baseHost", t.base_host);
             if (!t.error.empty()) d.Set("reason", t.error);
             pthread_mutex_unlock(&t.mutex); m.Set(i == 0 ? "video" : "audio", d);
         }
@@ -533,7 +535,10 @@ bool NativePlayer::Network(const pp::VarDictionary& m) {
                     if (++t->retries > 5) t->error = "Media network failed";
                     t->retry_at = pp::Module::Get()->core()->GetTimeTicks() + 1.0;
                 } else if (!t->redirect.empty() && t->error.empty()) {
-                    MediaRedirect(t->redirect, t->host, t->path); t->url = t->redirect; t->redirect.clear(); t->redirected = true; t->retries = 0;
+                    std::string prev_host = t->host;
+                    MediaRedirect(t->redirect, t->host, t->path);
+                    if (t->host != prev_host) t->tls.clear();
+                    t->url = t->redirect; t->redirect.clear(); t->redirected = true; t->retries = 0;
                 } else if (t->error.empty() && t->probed_head >= 0) {
                     sync_seq = std::max<int64_t>(0, t->probed_head - 3);
                     t->seq = sync_seq; t->segment_expected = 0; t->head_resolved = true;
@@ -551,7 +556,10 @@ bool NativePlayer::Network(const pp::VarDictionary& m) {
                     if (++t->retries > 5) t->error = "Media network failed";
                     t->retry_at = pp::Module::Get()->core()->GetTimeTicks() + 1.0;
                 } else if (!t->redirect.empty() && t->error.empty()) {
-                    MediaRedirect(t->redirect, t->host, t->path); t->url = t->redirect; t->redirect.clear(); t->redirected = true; t->retries = 0;
+                    std::string prev_host = t->host;
+                    MediaRedirect(t->redirect, t->host, t->path);
+                    if (t->host != prev_host) t->tls.clear();
+                    t->url = t->redirect; t->redirect.clear(); t->redirected = true; t->retries = 0;
                 } else if (t->status == 404 || t->status == 204 || (t->error.empty() && t->range_received == 0 && t->segment_received == 0)) {
                     t->redirected = false; t->redirects = 0;
                     if (++t->retries > 10) t->error = "Media HTTP " + Number(t->status ? t->status : 204);
@@ -569,17 +577,21 @@ bool NativePlayer::Network(const pp::VarDictionary& m) {
                 }else if (type == "error") {
                     bool dead_initial = !t->header && t->offset == 0 && t->tls.empty() && t->status == 0;
                     int limit = dead_initial ? 1 : (!t->header && t->offset == 0) ? 2 : 5;
-                    t->host = t->base_host; t->path = t->base_path; t->redirects = 0;
-                    t->header_range = t->retries >= 1 ? !t->header_range : true;
-                    t->retry_fresh = true;
                     if (++t->retries + t->server_retries > limit && t->error.empty()) {
                         t->network_failed = true;
                         t->error = "Media network failed";
+                    } else {
+                        t->host = t->base_host; t->path = t->base_path; t->redirects = 0;
+                        t->header_range = t->retries >= 1 ? !t->header_range : true;
+                        t->retry_fresh = true;
+                        double delay = t->retries == 1 ? 0.25 : t->retries == 2 ? 0.5 : std::min(4.0, static_cast<double>(t->retries - 2));
+                        t->retry_at = pp::Module::Get()->core()->GetTimeTicks() + delay;
                     }
-                    double delay = t->retries == 1 ? 0.25 : t->retries == 2 ? 0.5 : std::min(4.0, static_cast<double>(t->retries - 2));
-                    t->retry_at = pp::Module::Get()->core()->GetTimeTicks() + delay;
                 } else if (!t->redirect.empty() && t->error.empty()) {
-                    MediaRedirect(t->redirect, t->host, t->path); t->url = t->redirect; t->redirect.clear();
+                    std::string prev_host = t->host;
+                    MediaRedirect(t->redirect, t->host, t->path);
+                    if (t->host != prev_host) t->tls.clear();
+                    t->url = t->redirect; t->redirect.clear();
                 } else { t->retries = 0; if (!t->range_received) {if(t->error.empty())t->error = "Empty media range";} else t->redirects = 0; }
                 if (t->offset >= t->length) t->complete = true;
             }

@@ -95,6 +95,15 @@ test('format selection uses supported direct video and the default AAC language'
     );
     assert.equal(c.YouTube.fallbackHostUrl('https://example.test/videoplayback?mn=sn-a,sn-b'),'');
     assert.equal(c.YouTube.fallbackHostUrl('https://rr4---sn-a.googlevideo.com/videoplayback?mn=sn-a,bad.host'),'');
+    // cdnCode / cdnTag decode all GGC sn- formats without leaking hostnames
+    assert.equal(c.YouTube.cdnCode('rr1---sn-aigzrnse.googlevideo.com'),'LHR');
+    assert.equal(c.YouTube.cdnCode('rr6---sn-jvhnu5g-n8vk.googlevideo.com'),'SVO');
+    assert.equal(c.YouTube.cdnCode('rr3---sn-aj4g55-51.googlevideo.com'),'FRA');
+    assert.equal(c.YouTube.cdnCode('rr4---sn-2oh0j5-5w.googlevideo.com'),'MUC');
+    assert.equal(c.YouTube.cdnCode('https://rr2---sn-u15hn5-c5.googlevideo.com/videoplayback?itag=248'),'AMS');
+    assert.equal(c.YouTube.cdnCode('rr2---sn-invalid.googlevideo.com'),'');
+    assert.equal(c.YouTube.cdnTag({host:'rr6---sn-jvhnu5g-n8vk.googlevideo.com',baseHost:'rr4---sn-u14g55-c8.googlevideo.com'}),'FRA→SVO');
+    assert.equal(c.YouTube.cdnTag({host:'rr2---sn-u15hn5-c5.googlevideo.com'}),'AMS');
     assert.equal(c.YouTube.select({formats},{codec:'h264',height:720}),null);
     formats.push({itag:7,mimeType:'audio/mp4; codecs="mp4a.40.2"',url:'https://example.test/surround',contentLength:'100',bitrate:512,audioChannels:6});
     assert.equal(c.YouTube.select({formats},{codec:'h264',height:1080})[1].itag,4);

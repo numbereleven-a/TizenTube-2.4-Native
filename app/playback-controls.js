@@ -93,6 +93,7 @@
         }
         if(category==='more'){
             if(!info.isLive&&hooks.toggleLoop)button('Повтор видео: '+(hooks.loop&&hooks.loop()?'вкл.':'выкл.'),function(){hooks.toggleLoop();show('more');});
+            if(hooks.switchServer){var cdn=hooks.cdnLabel?hooks.cdnLabel():'';button('Сменить сервер'+(cdn?' · '+cdn:''),function(){close();hooks.switchServer();});}
             button('Описание видео',function(){show('description');});
             button('Похожие видео',function(){show('related');});
             button((liked==='dislike'?'✓ ':'')+'Дизлайк',function(){interact(liked==='dislike'?'removelike':'dislike');close();});

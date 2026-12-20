@@ -156,6 +156,13 @@ test('diagnostics is off by default, survives restart when enabled, bounds stora
     for(let i=0;i<200;i++)log.record('seek',{position:i});assert.equal(log.read().length,160);
     writes=0;log.player({state:'playing',video:{http:200},audio:{http:200}});
     assert.equal(writes,1);assert.deepEqual(JSON.parse(map.get('ttl-diagnostics')).entries.slice(-3).map(r=>r.event),['player','network','network']);
+    // When YouTube.cdnCode is present, network entries store only sanitized 3-letter IATA tags, never full hostnames
+    const ytCtx=vm.createContext({});vm.runInContext(fs.readFileSync('app/youtube.js','utf8'),ytCtx);
+    const cWithYt={localStorage:storage,window:{addEventListener(){}},YouTube:ytCtx.YouTube};vm.createContext(cWithYt);vm.runInContext(fs.readFileSync('app/diagnostics.js','utf8'),cWithYt);
+    cWithYt.DebugLog.player({state:'buffering',video:{http:206,host:'rr6---sn-jvhnu5g-n8vk.googlevideo.com',baseHost:'rr4---sn-u14g55-c8.googlevideo.com'},audio:{http:206,host:'rr2---sn-u15hn5-c5.googlevideo.com'}});
+    const netRows=cWithYt.DebugLog.read().slice(-2);
+    assert.equal(netRows[0].cdn,'fra-svo');assert.equal(netRows[1].cdn,'ams');
+    assert.doesNotMatch(map.get('ttl-diagnostics'),/googlevideo\.com|jvhnu5g/);
     log.record('launch',{launch:3,state:'ready',stage:'prepare',elapsed:2.45,reason:'unplayable',cacheHit:true,url:'https://secret.test/'});
     const last=log.read().at(-1);
     assert.equal(last.event,'launch');assert.equal(last.launch,3);assert.equal(last.elapsed,2.45);assert.equal(last.reason,'unplayable');assert.equal(last.cacheHit,true);assert.equal(last.url,undefined);

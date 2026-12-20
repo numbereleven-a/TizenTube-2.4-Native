@@ -700,3 +700,95 @@ test('dead CDN host switches to YouTube mn fallback without cycling dead qualiti
     assert.equal(commands.filter(m=>m.command==='open').length,opensBeforeFail);
     assert.equal(nodes.home.hidden,false);assert.match(nodes.status.textContent,/video-error \(0\)/);
 });
+test('CDN auto-fallback covers dead redirects, 503 and mid-playback drops; manual Switch Server toggles Alt(mn) then refreshes',()=>{
+    // 1. PlaybackControls "more" menu shows "Сменить сервер · FRA→SVO" and invokes switchServer
+    const s=setup();
+    let switched=0;
+    s.context.PlaybackControls.start(s.info,{...s.hooks,cdnLabel:()=>'FRA→SVO',switchServer:()=>{switched++;}});
+    s.nodes['play-more'].click();
+    const btn=s.nodes['play-options'].children.find(b=>b.textContent.indexOf('Сменить сервер')>=0);
+    assert.ok(btn);assert.equal(btn.textContent,'Сменить сервер · FRA→SVO');
+    btn.click();assert.equal(switched,1);assert.equal(s.nodes['play-options'].hidden,true);
+
+    // 2. app.js integration: HUD CDN display, dead redirect / 503 / mid-playback auto Alt(mn), and manual toggle -> refresh
+    const nodes={},commands=[],timers=new Map(),listeners={},storage={};
+    let timerId=0,callbacks,playerCalls=0;
+    const document={hidden:false,activeElement:null,createElement(){const n={style:{},hidden:false,children:[],events:{},postMessage:m=>commands.push({...m}),focus(){document.activeElement=this;},appendChild(c){this.children.push(c);c.parentNode=this;},contains(t){return this===t||this.children.some(c=>c.contains(t));},addEventListener(t,cb){this.events[t]=cb;},click(){if(this.onclick)this.onclick();},querySelectorAll:()=>[]};return n;},getElementById(id){return nodes[id]||(nodes[id]=this.createElement());},addEventListener:(t,cb)=>listeners[t]=cb};
+    document.getElementById('native-container').addEventListener=(t,cb)=>listeners['native-'+t]=cb;
+    document.getElementById('search-suggestions').hidden=true;
+    const yt=vm.createContext({});vm.runInContext(fs.readFileSync('app/youtube.js','utf8'),yt);
+    function makeInfo(){
+        return {
+            id:'cdnTest0001',cpn:'cpn1',title:'CDN Test',duration:300,userAgent:'ua',accountPlayer:true,
+            formats:[
+                {itag:248,height:1080,width:1920,fps:30,url:'https://rr4---sn-u14g55-c8.googlevideo.com/videoplayback?fvip=2&mn=sn-u14g55-c8%2Csn-u15hn5-c5&itag=248',contentLength:'100'},
+                {itag:137,height:1080,width:1920,fps:30,url:'https://rr4---sn-u14g55-c8.googlevideo.com/videoplayback?fvip=2&mn=sn-u14g55-c8%2Csn-u15hn5-c5&itag=137',contentLength:'100'},
+                {itag:140,url:'https://rr4---sn-u14g55-c8.googlevideo.com/videoplayback?fvip=2&mn=sn-u14g55-c8%2Csn-u15hn5-c5&itag=140',contentLength:'100'}
+            ]
+        };
+    }
+    const context={
+        document,localStorage:{getItem:k=>storage[k]||null,setItem:(k,v)=>storage[k]=v,removeItem:k=>delete storage[k]},
+        setTimeout:(cb,delay)=>{timers.set(++timerId,{cb,delay});return timerId;},clearTimeout:id=>timers.delete(id),
+        SponsorBlock:function(){this.loadSerial=0;this.reset=function(){};this.load=function(){};this.tick=function(){};},
+        NativeNet:{attach(){},receive(){}},Auth:{signedIn:()=>true,localProfile:()=>'guest'},
+        Shell:{ready(){},remember(){},restore(){},results(){},key(){return false;}},
+        PlaybackControls:{start:(i,h)=>callbacks=h,dismiss(){},stop(){},tick(){},key(){return false;}},
+        YouTube:{codec:f=>f.itag===248?'vp9':'h264',qualityLabel:f=>f.height+'p',fallbackHostUrl:yt.YouTube.fallbackHostUrl,cdnCode:yt.YouTube.cdnCode,cdnTag:yt.YouTube.cdnTag,init:cb=>cb(null),player:(id,cb)=>{playerCalls++;cb(null,makeInfo());},select:(inf,set,excl)=>[excl&&excl[248]?inf.formats[1]:inf.formats[0],inf.formats[2]]},
+        DebugLog:{record(){},active(){},player(){}},WatchHistory:{start(){},stop(){},tick(){}},StreamDecipher:{cancel(){}}
+    };
+    vm.createContext(context);vm.runInContext(fs.readFileSync('app/app.js','utf8'),context);
+    listeners['native-message']({data:{type:'ready',ok:true,nativePlayer:true,elementaryStreams:true}});
+
+    // A. Startup dead redirect after 302 (audio already had TLS/206, video redirected and died with code 0) -> switches to Alt(mn) keeping 1080p VP9
+    context.omegaOpen('cdnTest0001','CDN Test');
+    const o1=commands.filter(m=>m.command==='open').at(-1);
+    listeners['native-message']({data:{type:'player',state:'video-error',code:0,position:0,duration:300,ready:false,session:o1.session,video:{http:0,tls:'',redirects:1,host:'rr6---sn-jvhnu5g-n8vk.googlevideo.com',baseHost:'rr4---sn-u14g55-c8.googlevideo.com'},audio:{http:206,tls:'TLSv1.3',host:'rr4---sn-u14g55-c8.googlevideo.com'}}});
+    const o2=commands.filter(m=>m.command==='open').at(-1);
+    assert.notEqual(o2.session,o1.session);
+    assert.match(o2.tracks[0].url,/rr2---sn-u15hn5-c5\.googlevideo\.com.*itag=248.*fallback_count=1/);
+
+    // B. Startup 503 on video -> switches to Alt(mn) keeping same quality instead of downgrading first
+    context.omegaOpen('cdnTest0001','CDN Test');
+    const o3=commands.filter(m=>m.command==='open').at(-1);
+    listeners['native-message']({data:{type:'player',state:'video-error',code:503,position:0,duration:300,ready:false,session:o3.session,video:{http:503,tls:'TLSv1.3'},audio:{http:206,tls:'TLSv1.3'}}});
+    const o4=commands.filter(m=>m.command==='open').at(-1);
+    assert.match(o4.tracks[0].url,/rr2---sn-u15hn5-c5\.googlevideo\.com.*itag=248.*fallback_count=1/);
+
+    // C. Mid-playback playing shows CDN: FRA→SVO; network drop tries Alt(mn) BEFORE /player refresh, and 2nd drop hits /player
+    playerCalls=0;
+    context.omegaOpen('cdnTest0001','CDN Test');
+    assert.equal(playerCalls,1);
+    const o5=commands.filter(m=>m.command==='open').at(-1);
+    listeners['native-message']({data:{type:'player',state:'playing',position:42,duration:300,ready:true,session:o5.session,video:{http:206,tls:'TLSv1.3',host:'rr6---sn-jvhnu5g-n8vk.googlevideo.com',baseHost:'rr4---sn-u14g55-c8.googlevideo.com'},audio:{http:206,tls:'TLSv1.3',host:'rr6---sn-jvhnu5g-n8vk.googlevideo.com',baseHost:'rr4---sn-u14g55-c8.googlevideo.com'}}});
+    assert.match(nodes['media-tls'].textContent,/TLSv1\.3 \/ Аудио: TLSv1\.3 · CDN: FRA→SVO/);
+    assert.equal(callbacks.cdnLabel(),'FRA→SVO');
+    // Mid-playback drop #1 -> Alt(mn) without calling YouTube.player!
+    listeners['native-message']({data:{type:'player',state:'video-error',code:0,position:42,duration:300,ready:true,session:o5.session,video:{http:0,tls:''},audio:{http:206,tls:'TLSv1.3'}}});
+    assert.equal(playerCalls,1);
+    const o6=commands.filter(m=>m.command==='open').at(-1);
+    assert.match(o6.tracks[0].url,/rr2---sn-u15hn5-c5\.googlevideo\.com.*fallback_count=1/);
+    listeners['native-message']({data:{type:'player',state:'playing',position:0,duration:300,ready:true,session:o6.session,video:{http:206,tls:'TLSv1.3',host:'rr2---sn-u15hn5-c5.googlevideo.com'},audio:{http:206,tls:'TLSv1.3',host:'rr2---sn-u15hn5-c5.googlevideo.com'}}});
+    assert.equal(commands.at(-1).command,'seek');assert.equal(commands.at(-1).position,42);
+    assert.equal(callbacks.cdnLabel(),'AMS');
+    // Mid-playback drop #2 (now on Alt(mn)) -> refreshes via YouTube.player!
+    listeners['native-message']({data:{type:'player',state:'video-error',code:0,position:42,duration:300,ready:true,session:o6.session,video:{http:0,tls:''},audio:{http:206,tls:'TLSv1.3'}}});
+    assert.equal(playerCalls,2);
+
+    // D. Manual switchServer: 1st click -> Alt(mn), 2nd click -> /player refresh
+    playerCalls=0;
+    context.omegaOpen('cdnTest0001','CDN Test');
+    const o7=commands.filter(m=>m.command==='open').at(-1);
+    listeners['native-message']({data:{type:'player',state:'playing',position:77,duration:300,ready:true,session:o7.session,video:{http:206,tls:'TLSv1.3',host:'rr4---sn-u14g55-c8.googlevideo.com'},audio:{http:206,tls:'TLSv1.3',host:'rr4---sn-u14g55-c8.googlevideo.com'}}});
+    callbacks.switchServer();
+    assert.equal(playerCalls,1);
+    assert.equal(nodes.toast.textContent,'Переключение на запасной сервер…');
+    const o8=commands.filter(m=>m.command==='open').at(-1);
+    assert.match(o8.tracks[0].url,/rr2---sn-u15hn5-c5\.googlevideo\.com.*fallback_count=1/);
+    listeners['native-message']({data:{type:'player',state:'playing',position:0,duration:300,ready:true,session:o8.session,video:{http:206,tls:'TLSv1.3',host:'rr2---sn-u15hn5-c5.googlevideo.com'},audio:{http:206,tls:'TLSv1.3',host:'rr2---sn-u15hn5-c5.googlevideo.com'}}});
+    assert.equal(commands.at(-1).command,'seek');assert.equal(commands.at(-1).position,77);
+    // 2nd manual click -> requests fresh server pair via YouTube.player
+    callbacks.switchServer();
+    assert.equal(playerCalls,2);
+    assert.equal(nodes.toast.textContent,'Запрос другого сервера…');
+});

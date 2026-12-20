@@ -473,6 +473,54 @@
             return list;
         },
         codec:codec,
+        cdnCode:function(host){
+            if(!host||typeof host!=='string'||host.length>4096)return '';
+            var alpha='1023456789abcdefghijklmnopqrstuvwxyz';
+            function dec(s){
+                var out='',i,idx,v;
+                for(i=0;i<s.length;i++){
+                    idx=alpha.indexOf(s.charAt(i));if(idx<0)return '';
+                    v=(5-idx%7)*5+Math.floor(idx/7)+10;
+                    if(v<0||v>=alpha.length)return '';
+                    out+=alpha.charAt(v);
+                }
+                return out;
+            }
+            function digs(s){
+                if(!s)return false;
+                for(var i=0;i<s.length;i++){
+                    var idx=alpha.indexOf(s.charAt(i));
+                    if(idx<0)return false;
+                    var d=Math.floor(idx/7)+(idx%7)-1;
+                    if(d<0||d>9)return false;
+                }
+                return true;
+            }
+            var name=host.toLowerCase().replace(/^https?:\/\//,'').split('/')[0].replace(/\.$/,'');
+            if(name.length>=256||name.slice(-16)!=='.googlevideo.com')return '';
+            name=name.slice(0,-16);
+            var p=name.indexOf('---sn-'),skip=6;
+            if(p<0){p=name.indexOf('.sn-');skip=4;}
+            if(p<0||!/^rr?\d+$/.test(name.slice(0,p)))return '';
+            var tok=name.slice(p+skip);
+            if(tok.length===8&&/^[a-z0-9]+$/.test(tok)&&'nmu'.indexOf(tok.charAt(5))>=0&&digs(tok.slice(3,5))&&digs(tok.slice(6)))
+                return dec(tok.slice(0,3)).toUpperCase();
+            var dash=tok.indexOf('-');if(dash<=0)return '';
+            var head=tok.slice(0,dash),tail=tok.slice(dash+1);
+            if(!/^[a-z0-9]+$/.test(head)||!/^[a-z0-9]+$/.test(tail))return '';
+            if(tail.length>=4&&digs(tail.slice(3)))return dec(tail.slice(0,3)).toUpperCase();
+            if(head.length===6&&tail.length===2){
+                var site=dec(head),grp=dec(tail);
+                if(/^[a-z]{6}$/.test(site)&&/^[a-z]{2}$/.test(grp)&&/^(lc|nc|tz|pn)/.test(site))return site.slice(2,5).toUpperCase();
+            }
+            return '';
+        },
+        cdnTag:function(track){
+            if(!track)return '';
+            var cur=root.YouTube.cdnCode(track.host),base=root.YouTube.cdnCode(track.baseHost);
+            if(base&&cur&&base!==cur)return base+'→'+cur;
+            return cur||base||'';
+        },
         fallbackHostUrl:function(url){
             var m=/^https:\/\/(rr\d+---)([a-z0-9-]+)(\.googlevideo\.com\/.+)$/i.exec(url||'');
             if(!m)return '';
