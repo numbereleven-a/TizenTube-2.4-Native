@@ -36,7 +36,10 @@
             button(chaptersState==='loading'?'Главы загружаются…':chapters.length?'Главы автора':'Главы недоступны',function(){show('chapters');});
             button('Похожие видео',function(){show('related');});
             button('В начало видео',function(){close();hooks.chapter(0);});
-            [1,5,10,30,45,-1,-5,-10,-30,-45].forEach(function(minutes){button((minutes>0?'+':'−')+Math.abs(minutes)+' мин',function(){close();hooks.jump(minutes*60);});});
+            [1,5,10,30,45,-1,-5,-10,-30,-45].forEach(function(minutes){
+                if(minutes>0&&info&&info.duration>0&&minutes*60>=info.duration)return;
+                button((minutes>0?'+':'−')+Math.abs(minutes)+' мин',function(){close();hooks.jump(minutes*60);});
+            });
         }
         if(category==='chapters'){
             if(!chapters.length)button(chaptersState==='loading'?'Загрузка…':'У ролика нет доступных глав',function(){show('jump');});

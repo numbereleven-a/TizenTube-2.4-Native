@@ -22,6 +22,7 @@
         timestamp:function(key){var value=cached(key);return value&&typeof value.timestamp==='number'&&isFinite(value.timestamp)&&value.timestamp>0?value.timestamp:0;},
         cachedMeta:function(){var value=readMemo();if(!value||!/^https:\/\/www\.youtube\.com\/s\/player\//.test(value.key||'')||typeof value.timestamp!=='number'||!isFinite(value.timestamp)||value.timestamp<=0)return null;return {key:value.key,timestamp:value.timestamp,hasSig:value.hasSig!==false,v:value.v||1};},
         hasCache:function(key){return !!(key&&(loaded===key||cached(key)));},
+        isWarm:function(key){return !!(key&&loaded===key);},
         invalidate:function(){memo=null;try{localStorage.removeItem('omega-decipher');}catch(e){}if(!pending)stop();},
         cancel:function(){if(!pending)return;clearTimeout(pending.timer);pending=null;stop();},
         fix:function(formats,player,key,cb,timestamp){

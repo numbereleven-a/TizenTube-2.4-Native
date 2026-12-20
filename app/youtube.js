@@ -83,7 +83,8 @@
     function audioLang(format){var id=audioId(format);return id?id.split('.')[0].toLowerCase():'';}
     function audioBase(lang){return (lang||'').toLowerCase().split(/[-_]/)[0];}
     function isOriginalAudio(format){return /\.4$/.test(audioId(format));}
-    function isDescriptiveAudio(format){return /\.(2|10)$/.test(audioId(format));}
+    function isDescriptiveAudio(format){return /\.2$/.test(audioId(format));}
+    function isAutoDubbedAudio(format){return !!(format&&format.audioTrack&&format.audioTrack.isAutoDubbed)||/\.10$/.test(audioId(format));}
     function isAudioFormat(format,live,excluded){
         if(!format||!format.url||(!live&&!Number(format.contentLength)))return false;
         if(excluded&&excluded[format.itag])return false;
@@ -99,13 +100,13 @@
     function audioScore(format,settings){
         var id=audioId(format),lang=audioLang(format),pref=settings&&settings.audioTrack||root.playerSettings&&root.playerSettings.audioTrack||'auto';
         var targetId=settings&&settings.audioTrackId||'';
-        var orig=isOriginalAudio(format),def=!!(format&&format.audioTrack&&format.audioTrack.audioIsDefault),desc=isDescriptiveAudio(format);
+        var orig=isOriginalAudio(format),def=!!(format&&format.audioTrack&&format.audioTrack.audioIsDefault),desc=isDescriptiveAudio(format),autoDub=isAutoDubbedAudio(format);
         if(targetId&&id===targetId)return 1000;
         if(pref==='original')return (orig?300:0)+(def?150:0)+(desc?0:50);
         var target=audioTargetLang(settings);
         if(target&&lang&&!desc){
-            if(lang===target)return 700+(orig?40:0)+(def?20:0);
-            if(audioBase(lang)===audioBase(target))return 600+(orig?40:0)+(def?20:0);
+            if(lang===target)return 700+(orig?40:0)+(def?20:0)+(autoDub?0:10);
+            if(audioBase(lang)===audioBase(target))return 600+(orig?40:0)+(def?20:0)+(autoDub?0:10);
         }
         return (orig?300:0)+(def?150:0)+(desc?0:50);
     }
@@ -316,7 +317,7 @@
         player: function (id, cb, isCurrent,onProgress,preferAccount,qualitySettings) {
             if (!ready) { cb('Клиент ещё загружается'); return; }
             var cpn=(Math.random().toString(36).slice(2)+Math.random().toString(36).slice(2)).slice(0,16), meta = {}, usedStamp = 0, retriedPinned = false;
-            function progress(state,reason){if(isCurrent&&!isCurrent())return;if(root.DebugLog)DebugLog.record('metadata',reason?{state:state,reason:reason}:{state:state});if(onProgress)onProgress(state,reason);}
+            function progress(state,reason,silentUi){if(isCurrent&&!isCurrent())return;if(root.DebugLog)DebugLog.record('metadata',reason?{state:state,reason:reason}:{state:state});if(onProgress&&!silentUi)onProgress(state,reason);}
             progress('request');
             function postHistoryPlayer(stamp,fromPinned){
                 usedStamp=stamp;
@@ -361,7 +362,11 @@
                 var checkSettings = qualitySettings && qualitySettings.height ? qualitySettings : {codec:root.playerSettings&&root.playerSettings.codec||'h264',height:root.playerSettings&&root.playerSettings.height||1080};
                 if(role==='player' && Auth.signedIn() && !root.YouTube.select({isLive:isLive,formats:formats},checkSettings)){signedFallback('no-formats');return;}
                 function done(error){if(error){cb(error);return;}cb(null, {id:id,cpn:cpn, title:title || meta.title || id, author:author || meta.author || '', published:published || meta.published || '', accountPlayer:role==='history', channelId:details.channelId || meta.channelId, tracking:data.playbackTracking, captions:((data.captions||{}).playerCaptionsTracklistRenderer||{}).captionTracks||[], duration:lengthSec, isLive:isLive,isLiveContent:details.isLiveContent===true || meta.isLiveContent===true,hasHls:!!(data.streamingData||{}).hlsManifestUrl,hasDash:!!(data.streamingData||{}).dashManifestUrl,hlsUrl:(data.streamingData||{}).hlsManifestUrl||'',formats:formats, userAgent:config[role].userAgent});}
-                if(role==='history' && formats.some(function(f){return /[?&]n=/.test(f.url||'') || (!f.url && !!(f.signatureCipher||f.cipher));})){progress('prepare');StreamDecipher.fix(formats,historySource,historyPlayerUrl,function(error){
+                if(role==='history' && formats.some(function(f){return /[?&]n=/.test(f.url||'') || (!f.url && !!(f.signatureCipher||f.cipher));})){
+                    var isWarm=!!(StreamDecipher.isWarm&&StreamDecipher.isWarm(historyPlayerUrl));
+                    var hasDisk=!!(StreamDecipher.hasCache&&StreamDecipher.hasCache(historyPlayerUrl));
+                    progress('prepare',isWarm?'warm':hasDisk?'cached':'cold',isWarm);
+                    StreamDecipher.fix(formats,historySource,historyPlayerUrl,function(error){
                     if(error&&!historySource){
                         var prevUrl=historyPlayerUrl,prevStamp=usedStamp||historyStamp;
                         progress('account','cache-rebuild');
@@ -371,7 +376,7 @@
                             if(prevUrl&&historyPlayerUrl&&historyPlayerUrl!==prevUrl&&prevStamp&&newStamp&&newStamp!==prevStamp){
                                 postHistoryPlayer(newStamp,false);return;
                             }
-                            progress('prepare');
+                            progress('prepare','cold');
                             StreamDecipher.fix(formats,historySource,historyPlayerUrl,function(fixError){if(!fixError)historySource='';done(fixError);},historyStamp);
                         },true,true);
                     }
@@ -436,7 +441,7 @@
                 kind = codec(f);
                 if (kind && (!live || kind === 'h264') && qualityLevel(f) <= settings.height) video.push(f);
             }
-            video.sort(function (a,b) { return Number(codec(b)===settings.codec)-Number(codec(a)===settings.codec) || qualityLevel(b)-qualityLevel(a) || (b.fps || 0)-(a.fps || 0) || b.bitrate-a.bitrate; });
+            video.sort(function (a,b) { return qualityLevel(b)-qualityLevel(a) || Number(codec(b)===settings.codec)-Number(codec(a)===settings.codec) || (b.fps || 0)-(a.fps || 0) || b.bitrate-a.bitrate; });
             audio.sort(function (a,b) { return audioScore(b,settings)-audioScore(a,settings) || (b.bitrate||0)-(a.bitrate||0); });
             if (!video.length || !audio.length) return null;
             return [video[0],audio[0]];
@@ -462,6 +467,7 @@
                 var ap=prefLang&&!isDescriptiveAudio(a.format)&&(a.lang===prefLang?2:audioBase(a.lang)===audioBase(prefLang)?1:0)||0;
                 var bp=prefLang&&!isDescriptiveAudio(b.format)&&(b.lang===prefLang?2:audioBase(b.lang)===audioBase(prefLang)?1:0)||0;
                 if(ap!==bp)return bp-ap;
+                if(ap>0){var aa=isAutoDubbedAudio(a.format)?0:1,ba=isAutoDubbedAudio(b.format)?0:1;if(aa!==ba)return ba-aa;}
                 return a.label.localeCompare(b.label);
             });
             return list;

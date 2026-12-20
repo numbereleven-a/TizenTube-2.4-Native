@@ -7,8 +7,8 @@
     function row(label,action,description){rows.push({label:label,action:action,description:description});}
     function render(title){heading.textContent=t(title);host.textContent='';description.textContent='';rows.forEach(function(r,index){var b=document.createElement('button');b.type='button';b.textContent=t(r.label);b.onclick=function(){r.action();};b.onfocus=function(){selected=index;description.textContent=t(r.description||'');};host.appendChild(b);});focus(0);}
     function label(value){return value?'Включено':'Отключено';}
-    function goBack(){if(page==='choice'||page==='qr'||page==='confirm')choiceBack();else if(page==='history')privacy();else main();}
-    function choose(title,key,options,help){if(page!=='choice')choiceBack=page==='playback'?playback:page==='interface'?interfaceSettings:page==='sponsor'?sponsor:page==='privacy'?privacy:main;page='choice';rows=[];row('Назад',choiceBack);options.forEach(function(o){row((playerSettings[key]===o[0]?'✓ ':'')+o[1],function(){var old=playerSettings[key];playerSettings[key]=o[0];if(!saveSettings()){playerSettings[key]=old;return;}if(root.syncCaptionStyle)root.syncCaptionStyle();if(key==='language'){location.reload();return;}choose(title,key,options,help);focus(options.indexOf(o)+1);},help);});render(title);description.textContent=t(help||'');}
+    function goBack(){if(page==='choice'||page==='qr'||page==='confirm')choiceBack();else if(page==='history')privacy();else if(page==='diagnostics')diagnosticsMenu();else main();}
+    function choose(title,key,options,help){if(page!=='choice')choiceBack=page==='playback'?playback:page==='interface'?interfaceSettings:page==='sponsor'?sponsor:page==='privacy'?privacy:page==='diagnostics-menu'?diagnosticsMenu:main;page='choice';rows=[];row('Назад',choiceBack);options.forEach(function(o){row((playerSettings[key]===o[0]?'✓ ':'')+o[1],function(){var old=playerSettings[key];playerSettings[key]=o[0];if(!saveSettings()){playerSettings[key]=old;return;}if(root.syncCaptionStyle)root.syncCaptionStyle();if(key==='diagnostics'&&root.DebugLog&&DebugLog.setEnabled)DebugLog.setEnabled(playerSettings.diagnostics);if(key==='language'){location.reload();return;}choose(title,key,options,help);focus(options.indexOf(o)+1);},help);});render(title);description.textContent=t(help||'');}
     function toggle(title,key,help){choose(title,key,[[true,'Включено'],[false,'Отключено']],help);}
     function confirmation(title,help,action,cancel){page='confirm';choiceBack=cancel||main;rows=[];row('Отмена',choiceBack,help);row('Подтвердить',action,help);render(title);description.textContent=t(help);}
     function accountHistory(title,help){page='history';rows=[];row('Назад',privacy);row('Открыть настройки Google по QR-коду',function(){qr('https://myactivity.google.com/product/youtube',title,help);},help);render(title);description.textContent=t(help);}
@@ -82,11 +82,30 @@
         row('Язык · '+(playerSettings.language==='en'?'English':'Русский'),function(){choose('Язык','language',[['ru','Русский'],['en','English']],'Кнопки и текст приложения. После изменения приложение перезагрузится.');});
         render('Интерфейс');
     }
+    function diagnosticsLog(){
+        clean();page='diagnostics';row('Назад',diagnosticsMenu);render('Диагностика');
+        notice.hidden=false;notice.scrollTop=0;
+        var items=root.DebugLog?DebugLog.read():[];
+        notice.textContent=items.length?JSON.stringify(items.slice().reverse(),null,2):t('Записей диагностики нет.');
+        description.textContent=t('Локальный журнал без адресов потоков, токенов и названий просмотренных видео. Сверху показаны последние события, ↓ ↑ — прокрутка.');
+    }
+    function diagnosticsMenu(){
+        clean();page='diagnostics-menu';row('Назад',main);
+        var logHelp='Включить запись локального журнала событий для поиска ошибок. По умолчанию отключено.';
+        row('Запись диагностики · '+label(playerSettings.diagnostics),function(){toggle('Запись диагностики','diagnostics',logHelp);},logHelp);
+        row('Открыть журнал',diagnosticsLog,'Локальный журнал без адресов потоков, токенов и названий просмотренных видео. Сверху показаны последние события, ↓ ↑ — прокрутка.');
+        var clearHelp='Удалить все сохранённые записи локальной диагностики на этом телевизоре.';
+        row('Очистить журнал',function(){confirmation('Очистить журнал',clearHelp,function(){
+            try{if(root.DebugLog&&DebugLog.clear)DebugLog.clear();diagnosticsMenu();description.textContent=t('Журнал диагностики очищен.');}
+            catch(e){description.textContent=t('Не удалось очистить журнал диагностики.');}
+        },diagnosticsMenu);},clearHelp);
+        render('Диагностика');
+    }
     function main(){clean();page='main';
         row('О приложении',function(){about();},'Версия, проект на GitHub и способы поддержки разработки.');
         row('Воспроизведение и сеть',playback);row('Интерфейс',interfaceSettings);
         row('Аккаунты',accounts);row('История и конфиденциальность',privacy);row('Настройки SponsorBlock',sponsor);
-        row('Диагностика',function(){clean();page='diagnostics';row('Назад',main);render('Диагностика');notice.hidden=false;notice.scrollTop=0;notice.textContent=JSON.stringify(DebugLog.read().slice().reverse(),null,2);description.textContent=t('Локальный журнал без адресов потоков, токенов и названий просмотренных видео. Сверху показаны последние события, ↓ ↑ — прокрутка.');});
+        row('Диагностика · '+label(playerSettings.diagnostics),diagnosticsMenu,'Запись локального журнала событий и очистка сохранённых записей.');
         row('Сброс настроек',function(){confirmation('Сброс настроек','Будут удалены настройки приложения, все сохранённые аккаунты, позиции продолжения и локальная диагностика. История аккаунтов Google не удаляется.',function(){try{Auth.reset();location.reload();}catch(e){description.textContent=t('Не удалось выполнить сброс настроек');}});});
         render('Настройки');
     }

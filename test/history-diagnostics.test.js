@@ -139,15 +139,29 @@ test('history retains failed watchtime ranges with bounded retries and ignores s
     h.c.WatchHistory.stop();
     assert.equal(h.sent.length,afterSwitch);
 });
-test('diagnostics survives restart, bounds storage and accepts only safe typed fields',()=>{
-    let stored='',writes=0;const storage={getItem:()=>stored,setItem:(k,v)=>{stored=v;writes++;}};
+test('diagnostics is off by default, survives restart when enabled, bounds storage, clears cleanly and accepts only safe typed fields',()=>{
+    const map=new Map();let writes=0;
+    const storage={getItem:k=>map.has(k)?map.get(k):null,setItem:(k,v)=>{map.set(k,v);writes++;},removeItem:k=>map.delete(k)};
     function load(){const c={localStorage:storage,window:{addEventListener(){}}};vm.createContext(c);vm.runInContext(fs.readFileSync('app/diagnostics.js','utf8'),c);return c.DebugLog;}
-    let log=load();log.record('player',{state:'audio-error',code:302,url:'https://secret.test/?token=synthetic',title:'Private title',position:2});
-    assert.doesNotMatch(stored,/Private|secret|token/);log.active(true);log=load();assert.equal(log.read().some(r=>r.event==='unclean-exit'),true);
+    // Off by default: zero writes on boot/record/player/active
+    let log=load();
+    assert.equal(log.isEnabled(),false);assert.equal(writes,0);assert.equal(log.read().length,0);
+    log.record('open',{launch:1});log.active(true);log.player({state:'playing',video:{http:200},audio:{http:200}});
+    assert.equal(writes,0);assert.equal(log.read().length,0);assert.equal(map.has('ttl-diagnostics'),false);
+    // Enable via settings: persists across restart, records unclean-exit, bounds at 160, filters unsafe fields
+    map.set('omega-settings',JSON.stringify({diagnostics:true}));
+    log=load();assert.equal(log.isEnabled(),true);
+    log.record('player',{state:'audio-error',code:302,url:'https://secret.test/?token=synthetic',title:'Private title',position:2});
+    assert.doesNotMatch(map.get('ttl-diagnostics'),/Private|secret|token/);log.active(true);log=load();assert.equal(log.read().some(r=>r.event==='unclean-exit'),true);
     for(let i=0;i<200;i++)log.record('seek',{position:i});assert.equal(log.read().length,160);
     writes=0;log.player({state:'playing',video:{http:200},audio:{http:200}});
-    assert.equal(writes,1);assert.deepEqual(JSON.parse(stored).entries.slice(-3).map(r=>r.event),['player','network','network']);
+    assert.equal(writes,1);assert.deepEqual(JSON.parse(map.get('ttl-diagnostics')).entries.slice(-3).map(r=>r.event),['player','network','network']);
     log.record('launch',{launch:3,state:'ready',stage:'prepare',elapsed:2.45,reason:'unplayable',cacheHit:true,url:'https://secret.test/'});
     const last=log.read().at(-1);
     assert.equal(last.event,'launch');assert.equal(last.launch,3);assert.equal(last.elapsed,2.45);assert.equal(last.reason,'unplayable');assert.equal(last.cacheHit,true);assert.equal(last.url,undefined);
+    // Clear removes stored entries; turning off stops further writes while preserving existing readable entries until cleared
+    log.clear();assert.equal(log.read().length,0);assert.equal(map.has('ttl-diagnostics'),false);
+    log.record('open',{launch:4});assert.equal(log.read().length,1);
+    log.setEnabled(false);writes=0;log.record('stop');assert.equal(writes,0);assert.equal(log.read().length,1);
+    log.clear();assert.equal(log.read().length,0);
 });

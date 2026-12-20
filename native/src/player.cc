@@ -108,7 +108,10 @@ struct NativePlayer::Track : public pp::ElementaryStreamListener_Samsung {
         for (const auto& candidate : segments) { if (candidate.start_ms > time * 1000) break; s = candidate; }
         if (s.offset >= length) { error = "Invalid seek offset"; pthread_cond_broadcast(&changed); pthread_mutex_unlock(&mutex); return; }
         seek_segment = s; ++seek_generation; seek_pending = true; awaiting_seek = false;
-        discard_before_ms = static_cast<int64_t>(time * 1000);
+        int64_t target_ms = static_cast<int64_t>(time * 1000);
+        if (s.offset == segments.back().offset && owner->duration_ > 0 && time >= owner->duration_ - 2.0)
+            target_ms = std::min(target_ms, s.start_ms);
+        discard_before_ms = target_ms;
         input.clear(); input_at = input_bytes = 0; queue.clear(); queued_bytes = 0;
         ended = complete = false;
         pthread_cond_broadcast(&changed); pthread_mutex_unlock(&mutex);
@@ -194,7 +197,7 @@ struct NativePlayer::Track : public pp::ElementaryStreamListener_Samsung {
                         }
                         // AAC frames are independent. Video still starts at the
                         // preceding keyframe so inter-frame decoding stays valid.
-                        if (index == 1 && sample.pts_ms < discard_before_ms) continue;
+                        if (index == 1 && sample.pts_ms < discard_before_ms && sample.pts_ms < samples.back().pts_ms) continue;
                         if (live) {
                             sample.pts_ms = std::max<int64_t>(0, sample.pts_ms);
                             sample.dts_ms = std::max<int64_t>(0, sample.dts_ms);
@@ -289,6 +292,8 @@ void NativePlayer::Command(const pp::VarDictionary& m) {
             if (!seeking_) Status("seek-complete");
             return;
         }
+        double max_target = duration_ > 2.0 ? duration_ - 2.0 : std::max(0.0, duration_ - 0.5);
+        if (target > max_target) target = max_target;
         position_ = target; seeking_ = true; eos_ = false;
         for (auto& t : tracks_) if (t) t->awaiting_seek = true;
         auto cb = callbacks_.NewCallback(&NativePlayer::SeekDone); cb.MayForce(player_.Seek(target, cb)); Status("seeking");
@@ -618,7 +623,7 @@ void NativePlayer::Pump(int32_t) {
         int stalled = t.busy && pp::Module::Get()->core()->GetTimeTicks() - t.last_data_at > stall_limit ? t.request : 0;
         bool config = t.header && !t.configured && !t.initializing;
         if (config) t.initializing = true;
-        drained = drained && t.ended && t.queue.empty() && !t.append_pending;
+        drained = drained && !t.awaiting_seek && !t.seek_pending && t.ended && t.queue.empty() && !t.append_pending;
         pthread_mutex_unlock(&t.mutex);
         if (stalled) { pp::VarDictionary m; m.Set("type", "abort"); m.Set("id", stalled); send_(m); }
         if (fetch) Fetch(t);
@@ -626,7 +631,7 @@ void NativePlayer::Pump(int32_t) {
         AppendNext(i);
         if (!active_) return;  // A synchronous append failure calls Stop().
     }
-    if (attached_ && !seeking_ && drained && !eos_) { eos_ = true; auto cb = callbacks_.NewCallback(&NativePlayer::Operation); cb.MayForce(source_->SetEndOfStream(cb)); }
+    if (attached_ && drained && !eos_) { eos_ = true; auto cb = callbacks_.NewCallback(&NativePlayer::Operation); cb.MayForce(source_->SetEndOfStream(cb)); }
     if (!started_ && pp::Module::Get()->core()->GetTimeTicks() >= next_report_) {
         next_report_ = pp::Module::Get()->core()->GetTimeTicks() + 2; Status(attached_ ? "buffering" : "loading");
     }

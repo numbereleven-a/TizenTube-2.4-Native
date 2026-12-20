@@ -73,6 +73,17 @@ test('format selection uses supported direct video and the default AAC language'
     let pair=c.YouTube.select({formats},{codec:'h264',height:1080});assert.equal(pair[0].itag,1);assert.equal(pair[1].itag,4);
     pair=c.YouTube.select({formats},{codec:'vp9',height:2160});assert.equal(pair[0].itag,2);
     pair=c.YouTube.select({formats:formats.filter(f=>f.itag!==2)},{codec:'vp9',height:2160});assert.equal(pair[0].itag,1);assert.equal(pair[1].itag,4);
+    // Prefer higher resolution within limit over lower-resolution preferred codec (e.g. 1080p60 H.264 beats 360p VP9)
+    const mixed=[
+        {itag:299,mimeType:'video/mp4; codecs="avc1.64002A"',url:'https://example.test/h264-1080',contentLength:'100',height:1080,fps:60,bitrate:4000},
+        {itag:243,mimeType:'video/webm; codecs="vp9"',url:'https://example.test/vp9-360',contentLength:'100',height:360,fps:30,bitrate:500},
+        {itag:140,mimeType:'audio/mp4; codecs="mp4a.40.2"',url:'https://example.test/a',contentLength:'100',bitrate:128}
+    ];
+    assert.equal(c.YouTube.select({formats:mixed},{codec:'vp9',height:1080})[0].itag,299);
+    // When both codecs exist at the top resolution, still prefer settings.codec
+    mixed.push({itag:248,mimeType:'video/webm; codecs="vp9"',url:'https://example.test/vp9-1080',contentLength:'100',height:1080,fps:30,bitrate:2000});
+    assert.equal(c.YouTube.select({formats:mixed},{codec:'vp9',height:1080})[0].itag,248);
+    assert.equal(c.YouTube.select({formats:mixed},{codec:'h264',height:1080})[0].itag,299);
     assert.equal(c.YouTube.select({formats},{codec:'h264',height:720}),null);
     formats.push({itag:7,mimeType:'audio/mp4; codecs="mp4a.40.2"',url:'https://example.test/surround',contentLength:'100',bitrate:512,audioChannels:6});
     assert.equal(c.YouTube.select({formats},{codec:'h264',height:1080})[1].itag,4);
@@ -383,6 +394,26 @@ test('multi-language audio tracks follow interface language, priority language, 
     assert.equal(qualities.length,2);
     assert.equal(qualities[0][1].audioTrack.id,'ja.3');
     assert.equal(qualities[1][1].audioTrack.id,'ja.3');
+    // Auto-dubbed (.10 / isAutoDubbed) matches interface/priority language, stays below human dub (.3), and yields to original when requested
+    const autoDubInfo={formats:[
+        v,
+        mk(140,128000,'en-US.4','Английский (US) (оригинальная)',true),
+        mk(140,128000,'ru.2','Русский (тифлокомментарий)',false),
+        {...mk(140,128000,'ru.10','Русский',false),audioTrack:{id:'ru.10',displayName:'Русский',audioIsDefault:false,isAutoDubbed:true}},
+        {...mk(139,48000,'ru.10','Русский',false),audioTrack:{id:'ru.10',displayName:'Русский',audioIsDefault:false,isAutoDubbed:true}},
+        {...mk(140,128000,'es-US.10','Испанский (US)',false),audioTrack:{id:'es-US.10',displayName:'Испанский (US)',audioIsDefault:false,isAutoDubbed:true}}
+    ]};
+    c.playerSettings.audioTrack='auto';c.playerSettings.language='ru';
+    assert.equal(c.YouTube.select(autoDubInfo,{codec:'h264',height:1080})[1].audioTrack.id,'ru.10');
+    assert.equal(c.YouTube.select(autoDubInfo,{codec:'h264',height:1080})[1].itag,140);
+    assert.equal(c.YouTube.audioTracks(autoDubInfo)[0].id,'en-US.4');
+    assert.equal(c.YouTube.audioTracks(autoDubInfo)[1].id,'ru.10');
+    c.playerSettings.audioTrack='original';
+    assert.equal(c.YouTube.select(autoDubInfo,{codec:'h264',height:1080})[1].audioTrack.id,'en-US.4');
+    // When both human dub (.3) and auto-dub (.10) exist for the target language, prefer human dub
+    autoDubInfo.formats.push(mk(140,128000,'ru.3','Русский (дубляж)',false));
+    c.playerSettings.audioTrack='auto';
+    assert.equal(c.YouTube.select(autoDubInfo,{codec:'h264',height:1080})[1].audioTrack.id,'ru.3');
 });
 test('chapters parses views, likes, description and related; searchPage forwards filter params and parses channels; dislike and watchLater work',()=>{
     const requests=[];

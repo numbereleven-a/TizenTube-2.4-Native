@@ -513,3 +513,134 @@ test('startup elapsed ticker, 120s timeout Retry/Back prompt, and startup 403 pl
     listeners['native-message']({data:{type:'player',state:'playing',position:0,duration:300,ready:true,session:secondSession}});
     assert.equal(logs.some(l=>l.e==='launch'&&l.state==='ready'),true);
 });
+test('TV suspend/resume saves position, shows HUD for 20s, preloads frame paused, and handles offline Wi-Fi cleanly',()=>{
+    const nodes={},commands=[],timers=new Map(),listeners={},storage={};
+    let timerId=0,playerFail=null,playerCalls=0;
+    const document={hidden:false,activeElement:null,createElement(){const n={style:{},hidden:false,children:[],events:{},postMessage:m=>commands.push({...m}),focus(){document.activeElement=this;},appendChild(c){this.children.push(c);c.parentNode=this;},contains(t){return this===t||this.children.some(c=>c.contains(t));},addEventListener(t,cb){this.events[t]=cb;},click(){if(this.onclick)this.onclick();},querySelectorAll:()=>[]};return n;},getElementById(id){return nodes[id]||(nodes[id]=this.createElement());},addEventListener:(t,cb)=>listeners[t]=cb};
+    document.getElementById('native-container').addEventListener=(t,cb)=>listeners['native-'+t]=cb;
+    document.getElementById('search-suggestions').hidden=true;
+    const info={id:'resumeVid01',cpn:'cpn1',title:'Resume Test',duration:600,userAgent:'ua',formats:[{url:'https://example.test/v',contentLength:'100'}]},pair=[{itag:248,height:1080,fps:30,url:'https://example.test/v',contentLength:'100'},{itag:140,url:'https://example.test/a',contentLength:'100'}];
+    const context={
+        document,
+        localStorage:{getItem:k=>storage[k]||null,setItem:(k,v)=>storage[k]=v,removeItem:k=>delete storage[k]},
+        setTimeout:(cb,delay)=>{timers.set(++timerId,{cb,delay});return timerId;},
+        clearTimeout:id=>timers.delete(id),
+        SponsorBlock:function(){this.loadSerial=0;this.reset=function(){};this.load=function(){};this.tick=function(){};},
+        NativeNet:{attach(){},receive(){}},
+        Auth:{signedIn:()=>false,localProfile:()=>'guest'},
+        Shell:{ready(){},remember(){},restore(){},results(){},key(){return false;}},
+        PlaybackControls:{start(){},dismiss(){},stop(){},tick(){},key(){return false;}},
+        YouTube:{codec:()=>'vp9',qualityLabel:f=>f.height+'p',init:cb=>cb(null),player:(id,cb)=>{playerCalls++;if(playerFail)cb(playerFail);else cb(null,info);},select:()=>pair},
+        DebugLog:{record(){},active(){},player(){}},
+        WatchHistory:{start(){},stop(){},tick(){}},
+        StreamDecipher:{cancel(){}}
+    };
+    vm.createContext(context);vm.runInContext(fs.readFileSync('app/app.js','utf8'),context);
+    function key(keyCode){listeners.keydown({keyCode,preventDefault(){}});}
+    function fire(delay){const entry=[...timers].filter(([,t])=>t.delay===delay).at(-1);assert.ok(entry,'missing timer '+delay);timers.delete(entry[0]);entry[1].cb();}
+    listeners['native-message']({data:{type:'ready',ok:true,nativePlayer:true,elementaryStreams:true}});
+    context.omegaOpen('resumeVid01','Resume Test');
+    const s1=commands.filter(m=>m.command==='open').at(-1).session;
+    listeners['native-message']({data:{type:'player',state:'playing',position:145,duration:600,ready:true,session:s1}});
+    // Let HUD auto-hide during normal playback
+    fire(5000);assert.equal(nodes.hud.hidden,true);
+    // 1. TV turns off (document.hidden = true): saves resume, stops ESPlayer, shows HUD immediately
+    document.hidden=true;listeners.visibilitychange();
+    assert.equal(commands.at(-1).command,'stop');
+    assert.equal(JSON.parse(storage['omega-resume:guest'])[0][1],145);
+    assert.equal(nodes.hud.hidden,false);
+    assert.equal(nodes['play-state'].textContent,'Пауза · OK — продолжить');
+    // 2. TV turns back on while Wi-Fi is temporarily down: HUD stays visible for 20s, preload error does NOT exit to Home!
+    playerFail='Network offline';
+    document.hidden=false;listeners.visibilitychange();
+    assert.equal(nodes.hud.hidden,false);
+    assert.ok([...timers.values()].some(t=>t.delay===20000));
+    fire(1800); // auto-preload attempts and hits offline error
+    assert.equal(nodes.home.hidden,true);
+    assert.equal(nodes.hud.hidden,false);
+    assert.equal(nodes['play-state'].textContent,'Пауза · OK — продолжить');
+    // 3. Wi-Fi recovers; pressing OK immediately re-opens & plays from saved position 145
+    playerFail=null;
+    key(13);
+    const s2=commands.filter(m=>m.command==='open').at(-1).session;
+    assert.notEqual(s2,s1);
+    listeners['native-message']({data:{type:'player',state:'playing',position:0,duration:600,ready:true,session:s2}});
+    assert.equal(commands.at(-1).command,'seek');assert.equal(commands.at(-1).position,145);
+    assert.notEqual(commands.at(-2).command,'pause');
+    listeners['native-message']({data:{type:'player',state:'seek-complete',position:145,duration:600,ready:true,session:s2}});
+    // 4. Second suspend/resume with Wi-Fi online: auto-preloads paused at 145 with 20s HUD, OK resumes immediately
+    document.hidden=true;listeners.visibilitychange();
+    document.hidden=false;listeners.visibilitychange();
+    fire(1800);
+    const s3=commands.filter(m=>m.command==='open').at(-1).session;
+    listeners['native-message']({data:{type:'player',state:'playing',position:0,duration:600,ready:true,session:s3}});
+    assert.equal(commands.at(-2).command,'pause');
+    assert.equal(commands.at(-1).command,'seek');assert.equal(commands.at(-1).position,145);
+    listeners['native-message']({data:{type:'player',state:'seek-complete',position:145,duration:600,ready:true,session:s3}});
+    assert.equal(nodes.hud.hidden,false);
+    assert.ok([...timers.values()].some(t=>t.delay===20000));
+    key(13);
+    assert.equal(commands.at(-1).command,'resume');
+    // 5. Suspend then Back returns cleanly to Home and cancels pending resumeTimer
+    document.hidden=true;listeners.visibilitychange();
+    document.hidden=false;listeners.visibilitychange();
+    const callsBeforeBack=playerCalls;
+    key(10009);
+    assert.equal(nodes.home.hidden,false);
+    assert.equal([...timers.values()].some(t=>t.delay===1800),false);
+    assert.equal(playerCalls,callsBeforeBack);
+});
+test('jump menu hides forward steps longer than video, seek-past-end never locks backward seek, and startup status stays calm',()=>{
+    // 1. Jump menu on a 28-minute (1680s) video hides +30/+45 min but keeps +1/+5/+10 and backward jumps
+    const s=setup();
+    s.context.PlaybackControls.start({...s.info,duration:1680},s.hooks);
+    s.context.document.getElementById('hud').hidden=false;
+    s.context.document.getElementById('seek-bar').focus();s.context.PlaybackControls.key(38);
+    const labels=s.nodes['play-options'].children.map(b=>b.textContent);
+    assert.ok(labels.includes('В начало видео'));
+    assert.ok(labels.includes('+10 мин'));
+    assert.ok(!labels.includes('+30 мин'));
+    assert.ok(!labels.includes('+45 мин'));
+    assert.ok(labels.includes('−30 мин'));
+    // 2. app.js jump past end does not emit a near-EOF seek, clamps near-end seek to duration-2, and watchdog recovers stuck seek
+    const nodes={},commands=[],timers=new Map(),listeners={},storage={};
+    let timerId=0,callbacks,stageCb=null;
+    const document={hidden:false,activeElement:null,createElement(){const n={style:{},hidden:false,children:[],events:{},postMessage:m=>commands.push({...m}),focus(){document.activeElement=this;},appendChild(c){this.children.push(c);c.parentNode=this;},contains(t){return this===t||this.children.some(c=>c.contains(t));},addEventListener(t,cb){this.events[t]=cb;},click(){if(this.onclick)this.onclick();},querySelectorAll:()=>[]};return n;},getElementById(id){return nodes[id]||(nodes[id]=this.createElement());},addEventListener:(t,cb)=>listeners[t]=cb};
+    document.getElementById('native-container').addEventListener=(t,cb)=>listeners['native-'+t]=cb;
+    document.getElementById('search-suggestions').hidden=true;
+    const info={id:'short28m001',cpn:'cpn1',title:'28m',duration:1680,userAgent:'ua',formats:[{url:'https://example.test/v',contentLength:'100'}]},pair=[{itag:299,height:1080,fps:60,url:'https://example.test/v',contentLength:'100'},{itag:140,url:'https://example.test/a',contentLength:'100'}];
+    const context={
+        document,localStorage:{getItem:k=>storage[k]||null,setItem:(k,v)=>storage[k]=v,removeItem:k=>delete storage[k]},
+        setTimeout:(cb,delay)=>{timers.set(++timerId,{cb,delay});return timerId;},clearTimeout:id=>timers.delete(id),
+        SponsorBlock:function(){this.loadSerial=0;this.reset=function(){};this.load=function(){};this.tick=function(){};},
+        NativeNet:{attach(){},receive(){}},Auth:{signedIn:()=>false,localProfile:()=>'guest'},
+        Shell:{ready(){},remember(){},restore(){},results(){},key(){return false;}},
+        PlaybackControls:{start:(i,h)=>callbacks=h,dismiss(){},stop(){},tick(){},key(){return false;}},
+        YouTube:{codec:()=>'h264',qualityLabel:f=>f.height+'p',init:cb=>cb(null),player:(id,cb,cur,onStage)=>{stageCb=onStage;cb(null,info);},select:()=>pair},
+        DebugLog:{record(){},active(){},player(){}},WatchHistory:{start(){},stop(){},tick(){}},StreamDecipher:{cancel(){}}
+    };
+    vm.createContext(context);vm.runInContext(fs.readFileSync('app/app.js','utf8'),context);
+    listeners['native-message']({data:{type:'ready',ok:true,nativePlayer:true,elementaryStreams:true}});
+    storage['omega-resume:guest']=JSON.stringify([['short28m001',120]]);
+    // Reload resumeRecords via open: initial auto-seek shows calm 'Загрузка…' rather than 'Перемотка…'
+    context.omegaOpen('short28m001','28m');
+    assert.equal(nodes['play-state'].textContent,'Загрузка…');
+    const ses=commands.filter(m=>m.command==='open').at(-1).session;
+    listeners['native-message']({data:{type:'player',state:'playing',position:60,duration:1680,ready:true,session:ses}});
+    const seeksBefore=commands.filter(m=>m.command==='seek').length;
+    callbacks.jump(1800); // +30 min on 28-min video
+    assert.equal(commands.filter(m=>m.command==='seek').length,seeksBefore);
+    assert.equal(nodes.toast.textContent,'Конец видео');
+    // Seeking to start & backward still works immediately
+    callbacks.chapter(0);
+    assert.equal(commands.at(-1).command,'seek');assert.equal(commands.at(-1).position,0);
+    // Even if seek-complete never arrives, 8s watchdog unblocks subsequent backward seek!
+    const guard=[...timers].find(([,t])=>t.delay===8000);
+    assert.ok(guard);timers.delete(guard[0]);guard[1].cb();
+    callbacks.jump(-60);
+    assert.equal(commands.at(-1).command,'seek');assert.equal(commands.at(-1).position,0);
+    listeners['native-message']({data:{type:'player',state:'seek-complete',position:0,duration:1680,ready:true,session:ses}});
+    // Clamping near-end seek stays at duration - 2 (1678), never duration - 0.1
+    callbacks.chapter(1679.9);
+    assert.equal(commands.at(-1).command,'seek');assert.equal(commands.at(-1).position,1678);
+});
