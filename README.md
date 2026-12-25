@@ -4,7 +4,7 @@
 
 Native YouTube player with SponsorBlock for Samsung TVs running **Tizen 2.4**.
 
-Unlike standard [TizenTube](https://github.com/reisxd/TizenTube) and [TizenTube-old-tizen](https://github.com/numbereleven-a/TizenTube-old-tizen), this app does **not** load the YouTube TV web interface and does **not** use HTML `<video>` or Media Source Extensions (MSE). Instead, it pairs a lightweight custom TV interface with a native ARM NaCl module (Pepper 42) that handles HTTPS/TLS 1.3 via Mbed TLS, demuxes MP4/WebM streams in the background with bounded native buffers, and feeds elementary streams directly into Samsung's hardware player (`ESPlayer`).
+Unlike standard [TizenTube](https://github.com/reisxd/TizenTube) and [TizenTube-old-tizen](https://github.com/numbereleven-a/TizenTube-old-tizen), this app does **not** load the YouTube TV web interface and does **not** use HTML `<video>` or Media Source Extensions (MSE). Instead, it pairs a lightweight custom TV interface with a native ARM NaCl module (Pepper 42) that handles HTTPS/TLS 1.3 via Mbed TLS and optional QUIC v1 / HTTP/3 via `picoquic` + `picotls`, demuxes MP4/WebM streams in the background with bounded native buffers, and feeds elementary streams directly into Samsung's hardware player (`ESPlayer`).
 
 The app runs entirely on the TV. No computer, external proxy, or local companion service is needed during viewing.
 
@@ -14,13 +14,13 @@ The app runs entirely on the TV. No computer, external proxy, or local companion
 
 | TV | Tizen | Firmware | Confirmed operation |
 |---|---|---|---|
-| Samsung UE50KU6000 (KU6000 series) | 2.4.0 | T-JZL6DEUC-1260.1 | Custom UI, native playback up to 1080p60 H.264 and 2160p60 VP9 over TLS 1.3, SponsorBlock, Google QR sign-in, watch history |
+| Samsung UE50KU6000 (KU6000 series) | 2.4.0 | T-JZL6DEUC-1260.1 | Custom UI, native playback up to 1080p60 H.264 and 2160p60 VP9 over TLS 1.3 and QUIC/HTTP/3, SponsorBlock, Google QR sign-in, watch history |
 
 | | |
 |---|---|
 | App name | TizenTube 2.4 Native |
 | Supported OS | Samsung Smart TV — Tizen 2.4 (ARM NaCl / Pepper 42); no other OS tested |
-| Playback engine | Native Mbed TLS + MP4/WebM demuxers + Samsung `ESPlayer` (no HTML `<video>` / MSE) |
+| Playback engine | Native Mbed TLS + `picoquic`/`picotls` (TLS 1.3 / QUIC HTTP/3) + MP4/WebM demuxers + Samsung `ESPlayer` (no HTML `<video>` / MSE) |
 | HTML version | [TizenTube-old-tizen](https://github.com/numbereleven-a/TizenTube-old-tizen) |
 | License | GPL-3.0; see [LICENSE](LICENSE) and third-party notices in [`native/assets/`](native/assets/) |
 | Release | [Download the installation package](https://github.com/numbereleven-a/TizenTube-2.4-Native/releases/latest) |
@@ -29,7 +29,7 @@ The app runs entirely on the TV. No computer, external proxy, or local companion
 
 Standard [TizenTube](https://github.com/reisxd/TizenTube) and [TizenTube-old-tizen](https://github.com/numbereleven-a/TizenTube-old-tizen) load YouTube's official TV web interface inside the TV's old WebKit browser and play video through JavaScript and HTML5 MSE.
 
-**TizenTube 2.4 Native** drops the YouTube TV HTML interface on WebKit and uses a lightweight custom TV UI paired with a native ARM NaCl module (Mbed TLS + MP4/WebM demuxers + Samsung `ESPlayer`). Because the TV does not have to load and run the heavy YouTube web app in WebKit, the application launches faster and stays noticeably more responsive during navigation, while media bytes remain inside bounded native buffers instead of passing through browser JS/MSE.
+**TizenTube 2.4 Native** drops the YouTube TV HTML interface on WebKit and uses a lightweight custom TV UI paired with a native ARM NaCl module (Mbed TLS + `picoquic`/`picotls` + MP4/WebM demuxers + Samsung `ESPlayer`). Because the TV does not have to load and run the heavy YouTube web app in WebKit, the application launches faster and stays noticeably more responsive during navigation, while media bytes remain inside bounded native buffers instead of passing through browser JS/MSE.
 
 ## Install
 
@@ -52,14 +52,14 @@ Sign updates with the same author certificate and install over the existing appl
 
 ## Features
 
-- **Native playback pipeline:** HTTPS/TLS 1.3 and TLS 1.2 (Mbed TLS with certificate and hostname verification), background MP4/WebM demuxing with bounded native buffers, and hardware decoding via Samsung's Pepper 42 `ESPlayer`.
+- **Native playback pipeline:** HTTPS/TLS 1.3, TLS 1.2 (Mbed TLS with certificate and hostname verification), and optional native **QUIC v1 / HTTP/3** (`picoquic` + `picotls` over Mbed TLS with BBR congestion control, connection pooling, and stream multiplexing), background MP4/WebM demuxing with bounded native buffers, and hardware decoding via Samsung's Pepper 42 `ESPlayer`.
 - **Video and audio formats:** H.264 up to 1080p60 and VP9 (profile 0) up to 2160p60 (4K60) with AAC audio. Configurable preferred codec and maximum resolution (default: H.264 up to 1080p).
 - **Custom TV navigation:** Sidebar with Home, Search, Subscriptions (chronological upload feed + My Channels), Library, History, Watch Later, and Liked videos, plus channel navigation from the player (`Go to channel`).
 - **Built-in search:** Russian/English on-screen keyboard with a digit row, live search suggestions, and direct lookup by YouTube URL or video ID.
 - **Google accounts:** On-screen QR code sign-in, multiple saved accounts in private TV storage, watch history reporting, likes, and channel subscriptions.
 - **SponsorBlock:** Eight independently configurable skip categories (defaults: sponsors, self-promotion, interaction reminders), green timeline markers, and optional skip notifications.
 - **Playback convenience:** Creator chapters, "Go to beginning", YouTube JSON3 captions, manual quality switching during playback, optional autoplay of the next suggested video, and local resume positions for the last 100 videos.
-- **Resilient media transport:** Bounded retries on new connections for transient media HTTP 503/403 errors and TLS connection drops, plus account-client stream fallback when signed in.
+- **Resilient media transport:** Selectable **QUIC / HTTP/3** modes (Off by default, Fallback after TCP+TLS, Preferred with fallback to TCP+TLS, or QUIC only), automatic and manual YouTube backup CDN host switching (**Switch server**), compact transport/CDN indicators in the player top bar, bounded retries on new connections for transient HTTP 503/403 and TLS drops, plus account-client stream fallback when signed in.
 
 ## Controls
 
@@ -85,8 +85,9 @@ Additional control details:
 - **Home recommendations:** Can be hidden independently of Search and Subscriptions (does not affect Samsung's TV launcher recommendations).
 - **Accounts:** Multiple QR sign-ins are kept in private TV storage; refresh sessions remain on the TV and access tokens stay in memory only. Adding an account preserves existing sign-ins; signing out removes only the active account.
 - **Privacy and history:** Watch history reporting starts after 5 seconds of actual playback and can be paused in Settings. Searches run through the signed-out search client and are not added to account history. Global history controls open Google's activity settings via QR code on your phone.
+- **QUIC / HTTP/3 transport:** Configurable under **Settings → Playback & Network** with four modes: **Off (TCP+TLS only)** (default), **Fallback (after TCP+TLS)**, **Preferred (fallback to TCP+TLS)**, and **QUIC only (no TCP+TLS)** (which also routes feed thumbnails over QUIC).
 - **Reset settings:** Requires confirmation and removes all local accounts, preferences, resume positions, decipher cache, and diagnostics without affecting Google account history.
-- **Local diagnostics:** Settings includes a bounded local Diagnostics journal that survives restarts and records numeric player/HTTP codes, queue sizes, playback positions, and incomplete shutdown markers. It excludes video IDs, titles, account names, stream URLs, tokens, and response bodies, and never uploads data automatically.
+- **Local diagnostics:** Opt-in local Diagnostics journal (disabled by default, with in-app toggle and clear action in Settings) that survives restarts and records numeric player/HTTP codes, sanitized transport/CDN tags (`quic-h3`, `tls13`, `cdn=...`), queue sizes, playback positions, and incomplete shutdown markers. It excludes video IDs, titles, account names, stream URLs, hostnames, tokens, and response bodies, and never uploads data automatically.
 
 ## Requirements, compatibility, and limitations
 
@@ -122,6 +123,7 @@ GPL-3.0; see [LICENSE](LICENSE).
 
 - MP4/WebM demuxers are adapted from [OmegaTube](https://github.com/IIyn/omegatube).
 - NaCl TLS transport is adapted from [TizenTube-old-tizen](https://github.com/numbereleven-a/TizenTube-old-tizen).
+- Native QUIC v1 / HTTP/3 transport uses [picoquic](https://github.com/private-octopus/picoquic) and [picotls](https://github.com/h2o/picotls) (MIT) over Mbed TLS.
 - SponsorBlock data is provided by [SponsorBlock](https://sponsor.ajay.app).
 - QR code generation uses [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) (MIT).
 - The decipher worker uses yt-dlp EJS (Unlicense), Meriyah (ISC), Astring (MIT), core-js (MIT), and Babel (MIT).
