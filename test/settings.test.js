@@ -15,6 +15,10 @@ test('settings navigate with the remote, persist categories and require confirma
     c.SettingsUI.key(27);click('Аудиодорожка');click('Deutsch');assert.equal(c.playerSettings.audioTrack,'de');
     c.SettingsUI.key(27);click('Размер субтитров');click('Крупный');assert.equal(c.playerSettings.captionSize,'large');
     c.SettingsUI.key(27);click('Фон субтитров');click('Включено');assert.equal(c.playerSettings.captionBg,true);
+    c.SettingsUI.key(27);click('QUIC / HTTP/3');click('Только QUIC (без TCP+TLS)');assert.equal(c.playerSettings.quic,'only');
+    click('Приоритетный (с откатом на TCP+TLS)');assert.equal(c.playerSettings.quic,'prefer');
+    click('Отключён (только TCP+TLS)');assert.equal(c.playerSettings.quic,'off');
+    click('Резервный (после TCP+TLS)');assert.equal(c.playerSettings.quic,'fallback');
     document.getElementById('settings-button').focus();c.SettingsUI.key(27);assert.match(nodes['settings-heading'].textContent,/Воспроизведение/);c.SettingsUI.key(27);
     click('Настройки SponsorBlock');click('Заставки');assert.ok(c.playerSettings.sponsorCategories.includes('intro'));
     assert.match(document.activeElement.textContent,/Заставки/);c.SettingsUI.key(37);
@@ -63,6 +67,10 @@ test('English labels and messages translate while stream numbers remain unchange
     assert.equal(c.I18n.text('Повтор видео: вкл.'),'Loop video: on');
     assert.equal(c.I18n.text('Локальный журнал без адресов потоков, токенов и названий просмотренных видео. Сверху показаны последние события, ↓ ↑ — прокрутка.'),'Local log without stream URLs, tokens or watched video titles. Newest events are at the top; press ↓ ↑ to scroll.');
     assert.equal(c.I18n.text('Диагностика · Отключено'),'Diagnostics · Off');
+    assert.equal(c.I18n.text('QUIC / HTTP/3 · Приоритетный (с откатом на TCP+TLS)'),'QUIC / HTTP/3 · Preferred (fallback to TCP+TLS)');
+    assert.equal(c.I18n.text('QUIC / HTTP/3 · Резервный (после TCP+TLS)'),'QUIC / HTTP/3 · Fallback (after TCP+TLS)');
+    assert.equal(c.I18n.text('QUIC / HTTP/3 · Только QUIC (без TCP+TLS)'),'QUIC / HTTP/3 · QUIC only (no TCP+TLS)');
+    assert.equal(c.I18n.text('QUIC / HTTP/3 · Отключён (только TCP+TLS)'),'QUIC / HTTP/3 · Off (TCP+TLS only)');
     assert.equal(c.I18n.text('Запись диагностики · Включено'),'Diagnostic logging · On');
     assert.equal(c.I18n.text('Открыть журнал'),'View log');
     assert.equal(c.I18n.text('Очистить журнал'),'Clear log');

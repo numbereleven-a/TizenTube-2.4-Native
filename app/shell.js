@@ -26,7 +26,7 @@
     function imageHost(url){var m=/^https:\/\/([^\/:?#]+)/i.exec(url||'');return m?m[1].toLowerCase():'';}
     function imageUrlApi(){if(root.URL&&typeof root.URL.createObjectURL==='function')return root.URL;if(root.webkitURL&&typeof root.webkitURL.createObjectURL==='function')return root.webkitURL;return null;}
     function canUseNativeImages(){return !!(root.NativeNet&&typeof root.NativeNet.request==='function'&&root.Blob&&imageUrlApi());}
-    function syncImageTls(){var mode=root.playerSettings&&root.playerSettings.tls||'auto';if(lastImageTls&&lastImageTls!==mode)nativeImageHosts={};lastImageTls=mode;return mode;}
+    function syncImageTls(){var tlsMode=root.playerSettings&&root.playerSettings.tls||'auto',quicMode=root.playerSettings&&root.playerSettings.quic||'off',mode=tlsMode+'|'+quicMode;if(lastImageTls&&lastImageTls!==mode)nativeImageHosts={};lastImageTls=mode;return tlsMode;}
     function preferNativeImage(host){if(!host||!canUseNativeImages())return false;return !!nativeImageHosts[host]||syncImageTls()==='1.3';}
     function clearImageTimer(image){if(image._imgTimer){clearTimeout(image._imgTimer);image._imgTimer=null;}}
     function revokeImageBlob(image){var u=imageUrlApi();if(image._imgBlob&&u&&typeof u.revokeObjectURL==='function')try{u.revokeObjectURL(image._imgBlob);}catch(e){}image._imgBlob='';}
@@ -137,7 +137,10 @@
     function loadImage(image,url){
         var host=imageHost(url);
         if(!host){image._imgState='done';image.src=url;return;}
-        if(preferNativeImage(host)){enqueueNativeImage(image,url,host,false);return;}
+        if((root.playerSettings && root.playerSettings.quic==='only') || preferNativeImage(host)){
+            enqueueNativeImage(image,url,host,false);
+            return;
+        }
         clearImageTimer(image);
         image._imgReq=(image._imgReq||0)+1;
         var token=image._imgReq;

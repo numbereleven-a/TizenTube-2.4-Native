@@ -743,6 +743,7 @@ test('CDN auto-fallback covers dead redirects, 503 and mid-playback drops; manua
     // A. Startup dead redirect after 302 (audio already had TLS/206, video redirected and died with code 0) -> switches to Alt(mn) keeping 1080p VP9
     context.omegaOpen('cdnTest0001','CDN Test');
     const o1=commands.filter(m=>m.command==='open').at(-1);
+    assert.equal(o1.quic,'off');
     listeners['native-message']({data:{type:'player',state:'video-error',code:0,position:0,duration:300,ready:false,session:o1.session,video:{http:0,tls:'',redirects:1,host:'rr6---sn-jvhnu5g-n8vk.googlevideo.com',baseHost:'rr4---sn-u14g55-c8.googlevideo.com'},audio:{http:206,tls:'TLSv1.3',host:'rr4---sn-u14g55-c8.googlevideo.com'}}});
     const o2=commands.filter(m=>m.command==='open').at(-1);
     assert.notEqual(o2.session,o1.session);
@@ -756,12 +757,14 @@ test('CDN auto-fallback covers dead redirects, 503 and mid-playback drops; manua
     assert.match(o4.tracks[0].url,/rr2---sn-u15hn5-c5\.googlevideo\.com.*itag=248.*fallback_count=1/);
 
     // C. Mid-playback playing shows CDN: FRA→SVO; network drop tries Alt(mn) BEFORE /player refresh, and 2nd drop hits /player
+    context.playerSettings.quic='prefer';
     playerCalls=0;
     context.omegaOpen('cdnTest0001','CDN Test');
     assert.equal(playerCalls,1);
     const o5=commands.filter(m=>m.command==='open').at(-1);
-    listeners['native-message']({data:{type:'player',state:'playing',position:42,duration:300,ready:true,session:o5.session,video:{http:206,tls:'TLSv1.3',host:'rr6---sn-jvhnu5g-n8vk.googlevideo.com',baseHost:'rr4---sn-u14g55-c8.googlevideo.com'},audio:{http:206,tls:'TLSv1.3',host:'rr6---sn-jvhnu5g-n8vk.googlevideo.com',baseHost:'rr4---sn-u14g55-c8.googlevideo.com'}}});
-    assert.match(nodes['media-tls'].textContent,/TLSv1\.3 \/ Аудио: TLSv1\.3 · CDN: FRA→SVO/);
+    assert.equal(o5.quic,'prefer');
+    listeners['native-message']({data:{type:'player',state:'playing',position:42,duration:300,ready:true,session:o5.session,video:{http:206,tls:'QUIC/H3',host:'rr6---sn-jvhnu5g-n8vk.googlevideo.com',baseHost:'rr4---sn-u14g55-c8.googlevideo.com'},audio:{http:206,tls:'QUIC/H3',host:'rr6---sn-jvhnu5g-n8vk.googlevideo.com',baseHost:'rr4---sn-u14g55-c8.googlevideo.com'}}});
+    assert.match(nodes['media-tls'].textContent,/QUIC\/H3 \/ Аудио: QUIC\/H3 · CDN: FRA→SVO/);
     assert.equal(callbacks.cdnLabel(),'FRA→SVO');
     // Mid-playback drop #1 -> Alt(mn) without calling YouTube.player!
     listeners['native-message']({data:{type:'player',state:'video-error',code:0,position:42,duration:300,ready:true,session:o5.session,video:{http:0,tls:''},audio:{http:206,tls:'TLSv1.3'}}});

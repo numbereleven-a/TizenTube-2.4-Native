@@ -62,6 +62,7 @@
     function accounts(){clean();page='accounts';row('Назад',main);Auth.accounts().forEach(function(a,index){row((a.active?'✓ ':'')+(a.name||a.handle||t('Аккаунт')+' '+(index+1)),function(){Auth.select(a.key);Shell.select('account');},a.handle);});row('Добавить аккаунт по QR-коду',function(){Shell.addAccount();});if(Auth.signedIn())row('Выйти из текущего аккаунта',function(){confirmation('Выйти из текущего аккаунта','Другие сохранённые аккаунты останутся на телевизоре.',function(){Auth.signOut();Shell.select('account');});});render('Аккаунты');}
     var audioLabels={auto:'По языку интерфейса',original:'Оригинал',ru:'Русский',en:'English',uk:'Українська',de:'Deutsch',fr:'Français',es:'Español',it:'Italiano',pt:'Português',pl:'Polski',tr:'Türkçe'};
     var captionSizeLabels={small:'Маленький',medium:'Обычный',large:'Крупный'};
+    var quicLabels={off:'Отключён (только TCP+TLS)',fallback:'Резервный (после TCP+TLS)',prefer:'Приоритетный (с откатом на TCP+TLS)',only:'Только QUIC (без TCP+TLS)'};
     function playback(){clean();page='playback';row('Назад',main);
         row('Автовоспроизведение следующего видео · '+label(playerSettings.autoplay),function(){toggle('Автовоспроизведение следующего видео','autoplay','Сразу после окончания ролика воспроизводить следующее видео, предложенное YouTube.');});
         row('Кодек · '+(playerSettings.codec==='vp9'?'VP9':'H.264'),function(){choose('Кодек','codec',[['h264','H.264'],['vp9','VP9']],'Предпочтительный аппаратный видеокодек. VP9 позволяет смотреть 1440p и 4K.');});
@@ -73,7 +74,8 @@
         ],'Язык звука при открытии видео с несколькими дорожками. Если выбранного языка нет, включается оригинал.');});
         row('Размер субтитров · '+(captionSizeLabels[playerSettings.captionSize]||'Обычный'),function(){choose('Размер субтитров','captionSize',[['small','Маленький'],['medium','Обычный'],['large','Крупный']],'Размер текста субтитров на экране плеера.');});
         row('Фон субтитров · '+label(playerSettings.captionBg),function(){toggle('Фон субтитров','captionBg','Тёмная подложка за текстом субтитров для лучшей читаемости.');});
-        row('Соединение TLS · '+playerSettings.tls,function(){choose('Соединение TLS','tls',[['auto','1.3 / 1.2 автоматически'],['1.3','TLS 1.3'],['1.2','TLS 1.2']],'Используется для API, медиапотоков и резервной загрузки превью.');});
+        row('Соединение TLS · '+playerSettings.tls,function(){choose('Соединение TLS','tls',[['auto','1.3 / 1.2 автоматически'],['1.3','TLS 1.3'],['1.2','TLS 1.2']],'Выбор версии TLS действует только для TCP. QUIC всегда использует TLS 1.3.');});
+        row('QUIC / HTTP/3 · '+(quicLabels[playerSettings.quic]||quicLabels.off),function(){choose('QUIC / HTTP/3','quic',[['fallback',quicLabels.fallback],['prefer',quicLabels.prefer],['only',quicLabels.only],['off',quicLabels.off]],'QUIC работает через UDP для API и медиапотоков. В режиме «Только QUIC» превью ленты тоже загружаются через QUIC.');});
         row('После перемотки — пауза до OK · '+label(playerSettings.pauseAfterSeek),function(){toggle('После перемотки — пауза до OK','pauseAfterSeek','После ручной перемотки продолжать только по кнопке OK.');});
         render('Воспроизведение и сеть');
     }
@@ -95,6 +97,7 @@
         if(typeof e.ok==='boolean')p.push(e.ok?'ok':'FAIL');
         if(typeof e.code==='number'&&e.code!==0&&!(e.event==='network'&&(e.code===0||e.code===1)))p.push('code='+e.code);
         if(typeof e.http==='number'&&e.http>0)p.push('http='+e.http);
+        if(e.tls)p.push(e.tls);
         if(e.cdn)p.push('cdn='+e.cdn.toUpperCase().replace('-','>'));
         if(typeof e.launch==='number')p.push('l='+e.launch);
         if(typeof e.elapsed==='number')p.push('el='+num(e.elapsed)+'s');
@@ -119,7 +122,7 @@
     }
     function formatDiagLog(items){
         var ver=(el('app-version')&&el('app-version').textContent)||'TizenTube-2.4-Native';
-        var hdr=ver+' | '+(playerSettings.codec||'h264')+' '+(playerSettings.height||1080)+'p | tls:'+(playerSettings.tls||'auto')+' | audio:'+(playerSettings.audioTrack||'auto')+' | '+(playerSettings.language||'ru')+' | diag:'+(playerSettings.diagnostics?'on':'off')+' | '+items.length;
+        var hdr=ver+' | '+(playerSettings.codec||'h264')+' '+(playerSettings.height||1080)+'p | tls:'+(playerSettings.tls||'auto')+' | quic:'+(playerSettings.quic||'off')+' | audio:'+(playerSettings.audioTrack||'auto')+' | '+(playerSettings.language||'ru')+' | diag:'+(playerSettings.diagnostics?'on':'off')+' | '+items.length;
         return [hdr].concat(items.slice().reverse().map(formatDiagRow)).join('\n');
     }
     function diagnosticsLog(){

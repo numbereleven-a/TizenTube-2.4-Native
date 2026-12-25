@@ -203,6 +203,27 @@ test('thumbnails fall back from WebKit to NativeNet per host, cap concurrency, h
     c.Shell.results(items(10,1));
     assert.equal(nativeCalls.length,0);
     assert.equal(nodes.results.querySelector('img').src,'https://i.ytimg.com/vi/synthetic10/mqdefault.jpg');
+    // QUIC only must not leak the feed thumbnail request to WebKit, even on failure.
+    c.playerSettings.quic='only';
+    c.Shell.results(items(11,1));
+    assert.equal(nativeCalls.length,1);
+    assert.equal(nativeCalls[0].url,'https://i.ytimg.com/vi/synthetic11/mqdefault.jpg');
+    nativeCalls[0].cb('UDP send: -7',undefined,0,'');
+    assert.ok(!nodes.results.querySelector('img').src);
+
+    // 7. Changing QUIC mode resets promoted host memory too.
+    nativeCalls.length=0;
+    c.playerSettings.quic='prefer';
+    c.Shell.results(items(12,1));
+    assert.equal(nativeCalls.length,0);
+    nodes.results.querySelector('img').onerror();
+    assert.equal(nativeCalls.length,1);
+    nativeCalls[0].cb(null,jpeg,200,'Content-Type: image/jpeg\r\n');
+    nativeCalls.length=0;
+    c.playerSettings.quic='off';
+    c.Shell.results(items(13,1));
+    assert.equal(nativeCalls.length,0);
+    assert.equal(nodes.results.querySelector('img').src,'https://i.ytimg.com/vi/synthetic13/mqdefault.jpg');
 });
 
 test('long-press OK card menu, account focus transitions, Watch Later empty focus, and authDirty on restore behave cleanly',()=>{

@@ -159,9 +159,10 @@ test('diagnostics is off by default, survives restart when enabled, bounds stora
     // When YouTube.cdnCode is present, network entries store only sanitized 3-letter IATA tags, never full hostnames
     const ytCtx=vm.createContext({});vm.runInContext(fs.readFileSync('app/youtube.js','utf8'),ytCtx);
     const cWithYt={localStorage:storage,window:{addEventListener(){}},YouTube:ytCtx.YouTube};vm.createContext(cWithYt);vm.runInContext(fs.readFileSync('app/diagnostics.js','utf8'),cWithYt);
-    cWithYt.DebugLog.player({state:'buffering',video:{http:206,host:'rr6---sn-jvhnu5g-n8vk.googlevideo.com',baseHost:'rr4---sn-u14g55-c8.googlevideo.com'},audio:{http:206,host:'rr2---sn-u15hn5-c5.googlevideo.com'}});
+    cWithYt.DebugLog.player({state:'buffering',video:{http:206,tls:'QUIC/H3',host:'rr6---sn-jvhnu5g-n8vk.googlevideo.com',baseHost:'rr4---sn-u14g55-c8.googlevideo.com'},audio:{http:206,tls:'TLSv1.3',host:'rr2---sn-u15hn5-c5.googlevideo.com'}});
     const netRows=cWithYt.DebugLog.read().slice(-2);
-    assert.equal(netRows[0].cdn,'fra-svo');assert.equal(netRows[1].cdn,'ams');
+    assert.equal(netRows[0].cdn,'fra-svo');assert.equal(netRows[0].tls,'quic-h3');
+    assert.equal(netRows[1].cdn,'ams');assert.equal(netRows[1].tls,'tls13');
     assert.doesNotMatch(map.get('ttl-diagnostics'),/googlevideo\.com|jvhnu5g/);
     log.record('launch',{launch:3,state:'ready',stage:'prepare',elapsed:2.45,reason:'unplayable',cacheHit:true,url:'https://secret.test/'});
     const last=log.read().at(-1);

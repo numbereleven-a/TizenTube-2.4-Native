@@ -322,6 +322,7 @@ void NativePlayer::Open(const pp::VarDictionary& m) {
     Stop(); paused_ = start_paused; session_ = m.Get("session").is_int() ? m.Get("session").AsInt() : 0; duration_ = m.Get("duration").AsDouble(); position_ = 0;
     live_ = m.Get("live").is_bool() && m.Get("live").AsBool(); live_base_ms_.store(-1);
     user_agent_ = m.Get("userAgent").AsString(); mode_ = m.Get("mode").is_string() ? m.Get("mode").AsString() : "auto";
+    quic_mode_ = m.Get("quic").is_string() ? m.Get("quic").AsString() : "off";
     player_ = pp::MediaPlayer_Samsung(instance_); source_.reset(new pp::ESDataSource_Samsung(instance_));
     if (player_.is_null() || source_->is_null()) { Status("unavailable", PP_ERROR_NOINTERFACE); Stop(); return; }
     pp::MediaEventsListener_Samsung::AttachTo(&player_);
@@ -358,7 +359,7 @@ void NativePlayer::Fetch(Track& t) {
     t.request = next_id_--; t.busy = true; t.status = 0; t.range_received = 0; t.range_valid = false;
     t.last_data_at = pp::Module::Get()->core()->GetTimeTicks();
     pp::VarDictionary m; m.Set("type", "request"); m.Set("id", t.request);
-    m.Set("port", 443); m.Set("method", "GET"); m.Set("mode", mode_);
+    m.Set("port", 443); m.Set("method", "GET"); m.Set("mode", mode_); m.Set("quic", quic_mode_);
     std::string headers = "User-Agent: " + user_agent_ + "\r\n";
     if (!t.live) {
         uint64_t end = std::min(t.length, t.offset + kRange) - 1;

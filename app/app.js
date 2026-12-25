@@ -8,7 +8,7 @@
     try { saved = JSON.parse(localStorage.getItem('omega-settings') || '{}'); } catch (e) { saved = {}; }
     var resumeRecords=[],resumeDirty=false,lastResumeWrite=0,localProfile='',videoProfile='';
     root.playerSettings = {codec:saved.codec === 'vp9' ? 'vp9' : 'h264', height:[720,1080,1440,2160].indexOf(saved.height) >= 0 ? saved.height : 1080,
-        tls:['auto','1.2','1.3'].indexOf(saved.tls) >= 0 ? saved.tls : 'auto', sponsor:saved.sponsor !== false,pauseAfterSeek:saved.pauseAfterSeek===true};
+        tls:['auto','1.2','1.3'].indexOf(saved.tls) >= 0 ? saved.tls : 'auto', quic:['off','fallback','prefer','only'].indexOf(saved.quic) >= 0 ? saved.quic : 'off', sponsor:saved.sponsor !== false,pauseAfterSeek:saved.pauseAfterSeek===true};
     playerSettings.autoplay=saved.autoplay===true;playerSettings.recommendations=saved.recommendations!==false;
     playerSettings.language=saved.language==='en'?'en':'ru';playerSettings.pauseWatchHistory=saved.pauseWatchHistory===true;
     playerSettings.diagnostics=saved.diagnostics===true;
@@ -94,7 +94,7 @@
         if (loading) return; loading = true; status('Подключение к YouTube…');
         YouTube.init(function (error) { loading = false; nativeReady = !error; root.omegaDiagnostics.state = error ? 'api-error' : 'ready';
             el('boot-version').hidden=!error;
-            status(error ? 'Не удалось подключиться. Нажмите «Найти», чтобы повторить, или смените TLS в настройках.' : '');
+            status(error ? t(playerSettings.quic === 'only' ? 'Не удалось подключиться через QUIC. В настройках воспроизведения выберите другой режим QUIC и повторите попытку.' : 'Не удалось подключиться. Повторите попытку или проверьте настройки QUIC и TLS.') : '');
             if(!error)Shell.ready(); else if(Shell.connectError)Shell.connectError(connect); });
     }
     function toast(text) { el('toast').textContent = text; el('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(function () { el('toast').hidden = true; },3000); }
@@ -229,7 +229,7 @@
         el('format').textContent = YouTube.qualityLabel(pair[0])+' · '+pair[0].width+'×'+pair[0].height+' · '+(YouTube.codec(pair[0])==='h264'?'H.264':'VP9')+' + AAC'+audioName;
         el('play-state').textContent = t('Загрузка…'); el('sb-status').textContent = info.isLive ? 'Прямой эфир' : playerSettings.sponsor ? 'SponsorBlock · загрузка' : 'SponsorBlock выключен'; showHud(false, resumeHudDelay || 5000);
         if (launchPending) { launchStage = 'buffering'; launchInPlayer = true; }
-        command('open',{live:!!info.isLive,duration:duration,userAgent:info.userAgent,mode:playerSettings.tls,tracks:pair.map(function (f) { return {url:f.url+(f.url.indexOf('?')<0?'?':'&')+'cpn='+encodeURIComponent(info.cpn),length:Number(f.contentLength)||0,fps:f.fps||30}; })});
+        command('open',{live:!!info.isLive,duration:duration,userAgent:info.userAgent,mode:playerSettings.tls,quic:playerSettings.quic,tracks:pair.map(function (f) { return {url:f.url+(f.url.indexOf('?')<0?'?':'&')+'cpn='+encodeURIComponent(info.cpn),length:Number(f.contentLength)||0,fps:f.fps||30}; })});
         var current = generation; sb.reset(); sb.enabled = playerSettings.sponsor && !info.isLive;
         sb.categories=playerSettings.sponsorCategories;
         if (sb.enabled) sb.load(info.id,current,function () { return generation; },function (error,count) { el('sb-status').textContent = error || 'SponsorBlock · '+count+' фрагм.';segments(); });
@@ -485,7 +485,8 @@
             var vCdn = YouTube.cdnTag ? YouTube.cdnTag(m.video) : '', aCdn = YouTube.cdnTag ? YouTube.cdnTag(m.audio) : '';
             var cdnText = vCdn && aCdn && vCdn !== aCdn ? (vCdn + ' / ' + aCdn) : (vCdn || aCdn);
             if (cdnText) currentCdn = cdnText;
-            el('media-tls').textContent=' · Видео: '+(m.video&&m.video.tls||'TLS…')+' / Аудио: '+(m.audio&&m.audio.tls||'TLS…')+(currentCdn?' · CDN: '+currentCdn:'');
+            var waitTls = playerSettings.quic === 'only' ? 'QUIC…' : 'TLS…';
+            el('media-tls').textContent=' · Видео: '+(m.video&&m.video.tls||waitTls)+' / Аудио: '+(m.audio&&m.audio.tls||waitTls)+(currentCdn?' · CDN: '+currentCdn:'');
             WatchHistory.tick(position,m.state==='playing' && !paused && !seeking && resumeAt===null && seekTarget===null);
             if(nativePlayable && resumeAt!==null){var targetPosition=resumeAt;resumeAt=null;if(resumePaused){paused=true;if(suspendPreloading)awaitSeekResume=true;syncPause();command('pause');}else autoResumeSeek=true;seek(targetPosition);}
             else if(nativePlayable && pauseOnReady){pauseOnReady=false;suspendPreloading=false;activeSuspendItem=null;paused=true;awaitSeekResume=true;syncPause();command('pause');if(resumeHudDelay){showHud(false,resumeHudDelay);resumeHudDelay=0;}try{el('seek-bar').focus();}catch(e){}}

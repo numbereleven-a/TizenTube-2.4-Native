@@ -28,8 +28,17 @@
 #include "psa/crypto.h"
 #include "zlib.h"
 #include "ca_roots.h"
+#include "net_utils.h"
+#include "quic_transport.h"
 #include "player.h"
 #include "hls_proxy.h"
+
+using net_util::Decimal;
+using net_util::Lower;
+using net_util::Number;
+using net_util::SameAddress;
+using net_util::Trim;
+using net_util::Utf8ValidPrefix;
 
 extern "C" mbedtls_ms_time_t mbedtls_ms_time(void) {
     return static_cast<mbedtls_ms_time_t>(pp::Module::Get()->core()->GetTimeTicks() * 1000);
@@ -47,75 +56,20 @@ static int RandomBytes(void*, unsigned char* output, size_t length) {
     }
     return 0;
 }
-static std::string Lower(std::string s) {
-    for (size_t i = 0; i < s.size(); ++i) s[i] = std::tolower(static_cast<unsigned char>(s[i]));
-    return s;
-}
-static std::string Trim(const std::string& s) {
-    const size_t start = s.find_first_not_of(" \t"), end = s.find_last_not_of(" \t");
-    return start == std::string::npos ? "" : s.substr(start, end - start + 1);
-}
-static std::string Decimal(int64_t n) {
-    char text[32]; snprintf(text, sizeof(text), "%lld", static_cast<long long>(n)); return text;
-}
 static void CompleteIfSynchronous(int32_t result, const pp::CompletionCallback& callback) {
     if (result != PP_OK_COMPLETIONPENDING) pp::Module::Get()->core()->CallOnMainThread(0, callback, result);
-}
-static bool Number(const std::string& s, unsigned base, uint64_t* n) {
-    if (s.empty()) return false;
-    *n = 0;
-    for (char c : s) {
-        unsigned d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 99;
-        if (d >= base || *n > (UINT64_MAX - d) / base) return false;
-        *n = *n * base + d;
-    }
-    return true;
-}
-static bool Utf8ValidPrefix(const char* data, size_t size, bool final_flush, size_t* valid_bytes) {
-    size_t i = 0;
-    while (i < size) {
-        const uint8_t b0 = static_cast<uint8_t>(data[i]);
-        if (b0 <= 0x7F) { ++i; continue; }
-        size_t need = 0;
-        if (b0 >= 0xC2 && b0 <= 0xDF) need = 2;
-        else if (b0 >= 0xE0 && b0 <= 0xEF) need = 3;
-        else if (b0 >= 0xF0 && b0 <= 0xF4) need = 4;
-        else return false;
-        if (i + need > size) {
-            if (final_flush) return false;
-            break;
-        }
-        const uint8_t b1 = static_cast<uint8_t>(data[i + 1]);
-        if ((b1 & 0xC0) != 0x80) return false;
-        if (need == 3) {
-            if ((b0 == 0xE0 && b1 < 0xA0) || (b0 == 0xED && b1 >= 0xA0)) return false;
-            if ((static_cast<uint8_t>(data[i + 2]) & 0xC0) != 0x80) return false;
-        } else if (need == 4) {
-            if ((b0 == 0xF0 && b1 < 0x90) || (b0 == 0xF4 && b1 >= 0x90)) return false;
-            if ((static_cast<uint8_t>(data[i + 2]) & 0xC0) != 0x80 ||
-                (static_cast<uint8_t>(data[i + 3]) & 0xC0) != 0x80) return false;
-        }
-        i += need;
-    }
-    *valid_bytes = i;
-    return true;
-}
-static bool SameAddress(const pp::NetAddress& a, const pp::NetAddress& b) {
-    if (a.is_null() || b.is_null()) return false;
-    PP_NetAddress_IPv4 va{}, vb{};
-    return a.DescribeAsIPv4Address(&va) && b.DescribeAsIPv4Address(&vb) &&
-           va.port == vb.port && memcmp(va.addr, vb.addr, sizeof(va.addr)) == 0;
 }
 class Transport;
 class Request {
 public:
-    Request(Transport* owner, const pp::VarDictionary& message);
+    Request(Transport* owner, const pp::VarDictionary& message, bool allow_quic_fallback);
     ~Request();
     void Begin();
     void StartDns();
     void OnSharedAddresses(const std::vector<pp::NetAddress>& addresses, size_t start_index);
-    void Finish(const std::string& error);
-    void Prepare(const pp::VarDictionary& message);
+    void Finish(const std::string& error, bool transport_drop = false);
+    void ResponseDeadline();
+    void Prepare(const pp::VarDictionary& message, bool allow_quic_fallback);
     bool reusable() const { return reusable_; }
     bool done() const { return done_; }
     std::string key() const { return Lower(host_) + ":" + Decimal(port_) + "|" + mode_; }
@@ -149,7 +103,8 @@ private:
     mbedtls_ssl_context ssl_;
     z_stream inflater_;
     bool gzip_, gzip_done_, retryable_;
-    bool reusable_, reused_, media_, diagnostics_, text_, utf8_error_;
+    bool reusable_, reused_, media_, diagnostics_, text_, utf8_error_, allow_quic_fallback_;
+    pp::VarDictionary original_message_;
     double started_, handshake_started_;
     enum Phase { DnsPhase, TcpPhase, TlsPhase, SendPhase, HeadersPhase, BodyPhase };
     Phase phase_;
@@ -182,6 +137,7 @@ private:
     void ConnectCurrent();
     bool TryNextAddress();
     void HandshakeTimeout(int32_t, int gen);
+    void SwitchToQuic();
     void ReportTls(bool reused);
     void Connected(int32_t code);
     void Written(int32_t code);
@@ -201,10 +157,25 @@ private:
     static int Send(void* context, const unsigned char* bytes, size_t length);
     static int Receive(void* context, unsigned char* bytes, size_t length);
 };
-class Transport : public pp::Instance {
+class Transport : public pp::Instance, public QuicHost {
 public:
-    explicit Transport(PP_Instance instance) : pp::Instance(instance), callbacks_(this) { player_.reset(new NativePlayer(this, [this](const pp::VarDictionary& m) { HandleMessage(m); })); mbedtls_x509_crt_init(&roots_); for (auto& config : configs_) mbedtls_ssl_config_init(&config); }
-    ~Transport() override { hls_.reset(); player_.reset(); callbacks_.CancelAll(); dns_owner_.clear(); dns_waiters_.clear(); requests_.clear(); idle_.clear(); sessions_.clear(); for (auto& config : configs_) mbedtls_ssl_config_free(&config); mbedtls_x509_crt_free(&roots_); }
+    explicit Transport(PP_Instance instance) : pp::Instance(instance), callbacks_(this) {
+        // During reset the player destructor issues synchronous aborts. The
+        // transport already owns and tears down all requests in that case.
+        player_.reset(new NativePlayer(this, [this](const pp::VarDictionary& m) {
+            if (player_) HandleMessage(m);
+        }));
+        quic_.reset(new QuicManager(this));
+        mbedtls_x509_crt_init(&roots_);
+        for (auto& config : configs_) mbedtls_ssl_config_init(&config);
+    }
+    ~Transport() override {
+        hls_.reset(); player_.reset(); callbacks_.CancelAll();
+        quic_.reset();
+        dns_owner_.clear(); dns_waiters_.clear(); requests_.clear(); idle_.clear(); sessions_.clear();
+        for (auto& config : configs_) mbedtls_ssl_config_free(&config);
+        mbedtls_x509_crt_free(&roots_);
+    }
     bool Init(uint32_t, const char*[], const char*[]) override {
         int code = psa_crypto_init() == PSA_SUCCESS ? mbedtls_x509_crt_parse(&roots_, ca_roots, sizeof(ca_roots)) : -1;
         if (!pp::HostResolver::IsAvailable() || !pp::TCPSocket::IsAvailable()) code = -2;
@@ -217,7 +188,10 @@ public:
             mbedtls_ssl_conf_rng(&configs_[i], RandomBytes, NULL);
             mbedtls_ssl_conf_tls13_enable_signal_new_session_tickets(&configs_[i], MBEDTLS_SSL_TLS1_3_SIGNAL_NEW_SESSION_TICKETS_ENABLED);
         }
-        pp::VarDictionary m; PlayerCapabilities(this, m); m.Set("tcpServer", pp::Module::Get()->GetBrowserInterface(PPB_TCPSERVERSOCKET_PRIVATE_INTERFACE) != nullptr); m.Set("type", "ready"); m.Set("ok", code == 0); m.Set("code", code); PostMessage(m);
+        pp::VarDictionary m; PlayerCapabilities(this, m);
+        m.Set("tcpServer", pp::Module::Get()->GetBrowserInterface(PPB_TCPSERVERSOCKET_PRIVATE_INTERFACE) != nullptr);
+        m.Set("quic", quic_ && quic_->IsAvailable());
+        m.Set("type", "ready"); m.Set("ok", code == 0); m.Set("code", code); PostMessage(m);
         return code == 0;
     }
     void HandleMessage(const pp::Var& value) override {
@@ -238,45 +212,136 @@ public:
             auto cb=callbacks_.NewCallback(&Transport::ProbeListen); CompleteIfSynchronous(server->Listen(probe_server_,&addr,4,cb.pp_completion_callback()),cb); return;
         }
         if (type == "diagnostic-setting") {
-            if (!(m.Get("enabled").is_bool() && m.Get("enabled").AsBool())) for (auto& entry : requests_) entry.second->DisableDiagnostics();
+            if (!(m.Get("enabled").is_bool() && m.Get("enabled").AsBool())) {
+                for (auto& entry : requests_) entry.second->DisableDiagnostics();
+                if (quic_) quic_->DisableDiagnostics();
+            }
             return;
         }
         if (type == "inspect") {
             pp::VarArray active; uint32_t i = 0;
             for (const auto& entry : requests_) if (!entry.second->done()) active.Set(i++, entry.second->Diagnostics());
+            if (quic_) quic_->CollectDiagnostics(&active, &i);
             pp::VarDictionary d; d.Set("type", "diagnostics"); d.Set("requests", active); PostMessage(d); return;
         }
         if (!m.Get("id").is_int()) return;
         const int id = m.Get("id").AsInt();
         if (type == "abort") {
+            if (quic_ && quic_->Abort(id)) return;
             auto it = requests_.find(id);
             if (it != requests_.end()) it->second->Finish("abort");
-        } else if (type == "request" && !requests_.count(id)) {
-            size_t active_requests = 0;
+        } else if (type == "request" && !requests_.count(id) && !(quic_ && quic_->HasRequest(id))) {
+            size_t active_requests = quic_ ? quic_->ActiveCount() : 0;
             for (const auto& entry : requests_) if (!entry.second->done()) ++active_requests;
             if (active_requests >= 8) { pp::VarDictionary e; e.Set("type", "error"); e.Set("id", id); e.Set("error", "Connection limit"); Deliver(e); return; }
             const std::string host = m.Get("host").is_string() ? m.Get("host").AsString() : "";
             const int port = m.Get("port").is_int() ? m.Get("port").AsInt() : 0;
-            const std::string mode = m.Get("mode").is_string() ? m.Get("mode").AsString() : "";
-            const std::string method = m.Get("method").is_string() ? m.Get("method").AsString() : "";
-            const bool fresh = m.Get("freshConnection").is_bool() && m.Get("freshConnection").AsBool();
-            const std::string key = Lower(host) + ":" + Decimal(port) + "|" + mode;
+            const std::string quic_mode = m.Get("quic").is_string() ? m.Get("quic").AsString() : "off";
+            const std::string host_key = Lower(host) + ":" + Decimal(port);
             const double now = pp::Module::Get()->core()->GetTimeTicks();
-            for (auto it = idle_.begin(); it != idle_.end();) {
-                if (now - it->at > 20) it = idle_.erase(it); else ++it;
-            }
-            for (auto it = idle_.begin(); it != idle_.end(); ++it) {
-                if (!fresh && (method == "GET" || method == "HEAD") && it->request->key() == key) {
-                    requests_[id] = std::move(it->request); idle_.erase(it);
-                    requests_[id]->Prepare(m); break;
+            const bool quic_ready = quic_ && quic_->IsAvailable();
+
+            if (quic_mode == "only") {
+                if (!quic_ready) {
+                    pp::VarDictionary e; e.Set("type", "error"); e.Set("id", id); e.Set("error", "QUIC unavailable"); e.Set("retryable", false); Deliver(e);
+                    return;
                 }
+                quic_->Submit(m, QuicRoute::Only);
+                return;
             }
-            if (!requests_[id]) requests_[id].reset(new Request(this, m));
-            requests_[id]->Begin();
+            if (quic_mode == "prefer" && quic_ready && !InCooldown(quic_cooldown_, host_key, now)) {
+                quic_->Submit(m, QuicRoute::TryFirst);
+                return;
+            }
+            if (quic_mode == "fallback" && quic_ready) {
+                const bool quic_blocked = InCooldown(quic_cooldown_, host_key, now);
+                if (!quic_blocked && InCooldown(tcp_cooldown_, host_key, now)) {
+                    quic_->Submit(m, QuicRoute::TryFirst);
+                    return;
+                }
+                StartTcpRequest(id, m, !quic_blocked);
+                return;
+            }
+            StartTcpRequest(id, m, false);
         }
     }
-    void Deliver(const pp::VarDictionary& m) { if (!player_->Network(m)) PostMessage(m); }
-    bool NativeBytes(int id, const char* p, size_t n) { return player_->Bytes(id, p, n); }
+    void StartTcpRequest(int id, const pp::VarDictionary& m, bool allow_quic_fallback) {
+        const std::string host = m.Get("host").is_string() ? m.Get("host").AsString() : "";
+        const int port = m.Get("port").is_int() ? m.Get("port").AsInt() : 0;
+        const std::string mode = m.Get("mode").is_string() ? m.Get("mode").AsString() : "";
+        const std::string method = m.Get("method").is_string() ? m.Get("method").AsString() : "";
+        const bool fresh = m.Get("freshConnection").is_bool() && m.Get("freshConnection").AsBool();
+        const std::string key = Lower(host) + ":" + Decimal(port) + "|" + mode;
+        const double now = pp::Module::Get()->core()->GetTimeTicks();
+        for (auto it = idle_.begin(); it != idle_.end();) {
+            if (now - it->at > 20) it = idle_.erase(it); else ++it;
+        }
+        for (auto it = idle_.begin(); it != idle_.end(); ++it) {
+            if (!fresh && (method == "GET" || method == "HEAD") && it->request->key() == key) {
+                requests_[id] = std::move(it->request); idle_.erase(it);
+                requests_[id]->Prepare(m, allow_quic_fallback); break;
+            }
+        }
+        if (!requests_[id]) requests_[id].reset(new Request(this, m, allow_quic_fallback));
+        // Keep one deadline across DNS, address changes and the wait for headers.
+        if (allow_quic_fallback && net_util::IsSafeRead(method, host, m))
+            pp::Module::Get()->core()->CallOnMainThread(net_util::FallbackDelayMs(id),
+                callbacks_.NewCallback(&Transport::ResponseDeadline, id));
+        requests_[id]->Begin();
+    }
+    void ResponseDeadline(int32_t, int id) {
+        auto it = requests_.find(id);
+        if (it != requests_.end()) it->second->ResponseDeadline();
+    }
+    bool CanFallbackToQuic(const std::string& host_key) {
+        return quic_ && quic_->IsAvailable() &&
+               !InCooldown(quic_cooldown_, host_key, pp::Module::Get()->core()->GetTimeTicks());
+    }
+    void FallbackTcpToQuic(int id, const pp::VarDictionary& orig) {
+        Retire(id);
+        if (!quic_ || !quic_->IsAvailable()) {
+            pp::VarDictionary e; e.Set("type", "error"); e.Set("id", id); e.Set("error", "QUIC unavailable"); e.Set("retryable", false); Deliver(e);
+            return;
+        }
+        quic_->Submit(orig, QuicRoute::AfterTcp);
+    }
+    // QuicHost overrides
+    pp::Instance* QuicInstance() override { return this; }
+    mbedtls_x509_crt* QuicRoots() override { return &roots_; }
+    void QuicDeliver(const pp::VarDictionary& m) override { Deliver(m); }
+    bool QuicNativeBytes(int id, const char* p, size_t n) override { return NativeBytes(id, p, n); }
+    bool QuicAddresses(const std::string& key, std::vector<pp::NetAddress>* out, size_t* start) override { return Addresses(key, out, start); }
+    void QuicRememberAddresses(const std::string& key, const std::vector<pp::NetAddress>& addresses) override { RememberAddresses(key, addresses); }
+    void QuicMarkAddressHealthy(const std::string& key, const pp::NetAddress& address) override { MarkAddressHealthy(key, address); }
+    void QuicAdvanceAddress(const std::string& key, const pp::NetAddress& failed) override { AdvanceAddress(key, failed); }
+    bool QuicCurrentAddressIndex(const std::string& key, const std::vector<pp::NetAddress>& list, size_t* out) const override { return CurrentAddressIndex(key, list, out); }
+    void QuicFallbackToTcp(int id, const pp::VarDictionary& orig, bool record_cooldown) override {
+        const std::string host = orig.Get("host").is_string() ? orig.Get("host").AsString() : "";
+        const int port = orig.Get("port").is_int() ? orig.Get("port").AsInt() : 0;
+        const std::string host_key = Lower(host) + ":" + Decimal(port);
+        const double now = pp::Module::Get()->core()->GetTimeTicks();
+        tcp_cooldown_.erase(host_key);
+        if (record_cooldown) {
+            if (quic_cooldown_.size() >= 64) quic_cooldown_.erase(quic_cooldown_.begin());
+            quic_cooldown_[host_key] = now + 120.0;
+        }
+        StartTcpRequest(id, orig, false);
+    }
+    void QuicNotifyHostHealthy(const std::string& host_key, bool after_tcp) override {
+        quic_cooldown_.erase(host_key);
+        if (after_tcp) {
+            const double now = pp::Module::Get()->core()->GetTimeTicks();
+            if (tcp_cooldown_.size() >= 64) tcp_cooldown_.erase(tcp_cooldown_.begin());
+            tcp_cooldown_[host_key] = now + 60.0;
+        }
+    }
+    void QuicNotifyHostFailed(const std::string& host_key) override {
+        const double now = pp::Module::Get()->core()->GetTimeTicks();
+        if (quic_cooldown_.size() >= 64) quic_cooldown_.erase(quic_cooldown_.begin());
+        quic_cooldown_[host_key] = now + 120.0;
+    }
+    void Deliver(const pp::VarDictionary& m) { if (!player_) return; if (!player_->Network(m)) PostMessage(m); }
+    bool NativeBytes(int id, const char* p, size_t n) { return player_ && player_->Bytes(id, p, n); }
     mbedtls_x509_crt* roots() { return &roots_; }
     mbedtls_ssl_config* config(const std::string& mode) { return &configs_[mode == "1.2" ? 1 : mode == "1.3" ? 2 : 0]; }
     bool Addresses(const std::string& key, std::vector<pp::NetAddress>* out, size_t* start) {
@@ -358,9 +423,18 @@ private:
         if (probe_server_) { server->StopListening(probe_server_); pp::Module::Get()->core()->ReleaseResource(probe_server_); probe_server_=0; }
     }
     std::unique_ptr<NativePlayer> player_;
+    std::unique_ptr<QuicManager> quic_;
     pp::CompletionCallbackFactory<Transport> callbacks_;
     mbedtls_x509_crt roots_;
     mbedtls_ssl_config configs_[3];
+    static bool InCooldown(std::map<std::string, double>& table, const std::string& key, double now) {
+        auto it = table.find(key);
+        if (it == table.end()) return false;
+        if (now >= it->second) { table.erase(it); return false; }
+        return true;
+    }
+    std::map<std::string, double> quic_cooldown_;
+    std::map<std::string, double> tcp_cooldown_;
     struct AddressEntry { std::vector<pp::NetAddress> addresses; size_t index = 0; size_t failures = 0; double at = 0; };
     struct Session { mbedtls_ssl_session value; double at; Session() : at(pp::Module::Get()->core()->GetTimeTicks()) { mbedtls_ssl_session_init(&value); } ~Session() { mbedtls_ssl_session_free(&value); } };
     struct Idle { std::unique_ptr<Request> request; double at; };
@@ -379,18 +453,20 @@ private:
         requests_.erase(it);
     }
 };
-Request::Request(Transport* owner, const pp::VarDictionary& m)
-    : owner_(owner), callbacks_(this), gzip_(false), gzip_done_(false), retryable_(false), text_(false), utf8_error_(false), id_(m.Get("id").AsInt()), port_(m.Get("port").AsInt()), handshake_gen_(0), operation_(Handshake),
+Request::Request(Transport* owner, const pp::VarDictionary& m, bool allow_quic_fallback)
+    : owner_(owner), callbacks_(this), gzip_(false), gzip_done_(false), retryable_(false), text_(false), utf8_error_(false), allow_quic_fallback_(false), id_(m.Get("id").AsInt()), port_(m.Get("port").AsInt()), handshake_gen_(0), operation_(Handshake),
       done_(false), write_pending_(false), read_pending_(false), flush_scheduled_(false), read_ready_(false),
       headers_done_(false), chunked_(false), has_length_(false), chunk_end_(false), address_failed_(false), read_result_(0),
       read_call_(0), read_size_(0), address_index_(0), address_tries_(0), tried_mask_(0), request_offset_(0), wire_offset_(0), incoming_offset_(0), remaining_(0), chunk_remaining_(0), received_(0), chunk_state_(0),
       host_(m.Get("host").AsString()), method_(m.Get("method").AsString()), mode_(m.Get("mode").AsString()) {
     mbedtls_ssl_init(&ssl_); reusable_ = false; reused_ = false;
-    Prepare(m);
+    Prepare(m, allow_quic_fallback);
 }
-void Request::Prepare(const pp::VarDictionary& m) {
+void Request::Prepare(const pp::VarDictionary& m, bool allow_quic_fallback) {
     if (gzip_) inflateEnd(&inflater_);
     gzip_ = gzip_done_ = retryable_ = false;
+    allow_quic_fallback_ = allow_quic_fallback;
+    original_message_ = allow_quic_fallback ? m : pp::VarDictionary();
     reused_ = reusable_; reusable_ = false;
     id_ = m.Get("id").AsInt(); port_ = m.Get("port").AsInt();
     diagnostics_ = m.Get("diagnostics").is_bool() && m.Get("diagnostics").AsBool();
@@ -525,10 +601,12 @@ void Request::ConnectCurrent() {
     const size_t max_tries = std::min<size_t>(addresses_.size(), 4);
     if (address_tries_ < max_tries)
         pp::Module::Get()->core()->CallOnMainThread(2500, callbacks_.NewCallback(&Request::HandshakeTimeout, gen));
+    else if (allow_quic_fallback_)
+        pp::Module::Get()->core()->CallOnMainThread(3500, callbacks_.NewCallback(&Request::HandshakeTimeout, gen));
 }
 void Request::HandshakeTimeout(int32_t, int gen) {
     if (done_ || operation_ != Handshake || reused_ || gen != handshake_gen_) return;
-    TryNextAddress();
+    if (!TryNextAddress() && allow_quic_fallback_) Finish("TCP handshake timeout");
 }
 bool Request::TryNextAddress() {
     if (done_ || reused_ || operation_ != Handshake) return false;
@@ -651,7 +729,7 @@ void Request::FailCode(const char* label, int code) {
     // Connect failure or a reset during TLS cannot have sent an HTTP request.
     retryable_ = operation_ == Handshake && code == PP_ERROR_FAILED &&
         (strcmp(label, "TCP") == 0 || strcmp(label, "TCP read") == 0);
-    Finish(std::string(label) + ": " + Decimal(code));
+    Finish(std::string(label) + ": " + Decimal(code), code != PP_ERROR_ABORTED);
 }
 void Request::FailTls(int code) {
     const bool transport_drop = code == MBEDTLS_ERR_SSL_CONN_EOF || code == MBEDTLS_ERR_NET_RECV_FAILED || code == MBEDTLS_ERR_NET_SEND_FAILED;
@@ -659,7 +737,7 @@ void Request::FailTls(int code) {
         if (TryNextAddress()) return;
         retryable_ = true;
     }
-    char text[256]; mbedtls_strerror(code, text, sizeof(text)); Finish(text);
+    char text[256]; mbedtls_strerror(code, text, sizeof(text)); Finish(text, transport_drop);
 }
 void Request::Flush(bool final_flush) {
     if (output_.empty()) return;
@@ -713,19 +791,46 @@ bool Request::Output(const char* data, size_t length) {
     if (output_.size() >= (media_ ? 262144 : text_ ? 65536 : 32768)) Flush(false);
     return true;
 }
-void Request::Finish(const std::string& error) {
+void Request::ResponseDeadline() {
+    if (done_ || !allow_quic_fallback_ || headers_done_ || received_) return;
+    if (!owner_->CanFallbackToQuic(dns_key())) return;
+    // Do not cancel in-flight DNS or a fresh connection whose TLS handshake already succeeded.
+    if (!reused_ && (addresses_.empty() || operation_ != Handshake)) return;
+    SwitchToQuic();
+}
+void Request::SwitchToQuic() {
+    reusable_ = false;
+    done_ = true;
+    owner_->ReleaseDns(dns_key(), id_);
+    callbacks_.CancelAll();
+    socket_.Close();
+    request_.clear();
+    pp::VarDictionary orig = original_message_;
+    original_message_ = pp::VarDictionary();
+    owner_->FallbackTcpToQuic(id_, orig);
+}
+void Request::Finish(const std::string& error, bool transport_drop) {
     if (done_) return;
     const std::string final_error = error.empty() && gzip_ && !gzip_done_ ? "Truncated gzip response" : error;
     if (!final_error.empty() && final_error != "abort" && !reused_ && operation_ == Handshake && !current_address_.is_null() && !address_failed_) {
         address_failed_ = true;
         owner_->AdvanceAddress(dns_key(), current_address_);
     }
-    // Replaying an idle-socket GET/HEAD is safe; a POST that may have reached the server is never replayed.
+    const bool can_fallback_quic = allow_quic_fallback_ && owner_->CanFallbackToQuic(dns_key()) &&
+        !headers_done_ && !received_ && !final_error.empty() &&
+        final_error != "abort" && final_error.compare(0, 3, "DNS") != 0 &&
+        ((operation_ == Handshake && request_offset_ == 0) ||
+         ((transport_drop || reused_) && net_util::IsSafeRead(method_, host_, original_message_)));
+    if (can_fallback_quic) {
+        SwitchToQuic();
+        return;
+    }
+    // Keep the existing JS retry for an idle-socket GET/HEAD when QUIC is unavailable.
     if (reused_ && !headers_done_ && !received_ && (method_ == "GET" || method_ == "HEAD") && !final_error.empty() && final_error != "abort" && final_error != "timeout") retryable_ = true;
     reusable_ = final_error.empty() && reusable_ && !read_pending_ && !write_pending_ && !flush_scheduled_ &&
         wire_queue_.empty() && wire_offset_ == outgoing_.size() && response_.empty();
     done_ = true; owner_->ReleaseDns(dns_key(), id_); callbacks_.CancelAll(); if (!reusable_) socket_.Close();
-    request_.clear();
+    request_.clear(); original_message_ = pp::VarDictionary();
     if (final_error.empty()) Flush(true);
     pp::VarDictionary m; m.Set("type", final_error.empty() ? "done" : "error"); m.Set("id", id_);
     if (final_error.empty() && utf8_error_) m.Set("utf8Error", true);
@@ -857,7 +962,7 @@ void Request::Drive() {
             if (r > 0) { response_.append(reinterpret_cast<char*>(buffer), r); if (!ParseResponse()) return; continue; }
             if (!r || r == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
                 reusable_ = false;
-                Finish(!headers_done_ || (chunked_ && !chunk_end_) || (has_length_ && remaining_) ? "Truncated HTTP response" : ""); return;
+                Finish(!headers_done_ || (chunked_ && !chunk_end_) || (has_length_ && remaining_) ? "Truncated HTTP response" : "", true); return;
             }
         }
         if (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) { if (diagnostics_) ++tickets_; owner_->SaveSession(key(), &ssl_); continue; }

@@ -228,8 +228,27 @@ test('network retries a safe pre-request failure once and completes the API resp
     assert.equal(results[14][0],'HTTP 500');
     // Detaching native module (crash) immediately fails all pending requests.
     c.NativeNet.request('https://www.youtube.com/youtubei/v1/search',{method:'POST',body:'{}'},(...args)=>results.push(args));
+    assert.equal(sent.at(-1).readOnlyPost,true);
     c.NativeNet.attach(null);
     assert.equal(results.length,16);assert.match(results[15][0],/Нативный модуль недоступен/);
+});
+
+test('QUIC fallback marks only read-only YouTube POSTs for replay',()=>{
+    const sent=[];
+    const c=load('app/network.js',{
+        Uint8Array,playerSettings:{tls:'auto',quic:'prefer'},setTimeout:()=>1,clearTimeout:()=>{},
+        document:{createElement:()=>new URL('https://example.test/')}
+    });
+    c.NativeNet.attach({postMessage:m=>sent.push(m)});
+    for (const [host,path,read] of [
+        ['www.youtube.com','player',true],['www.youtube.com','browse',true],['www.youtube.com','next',true],
+        ['www.youtube.com','browse/edit_playlist',false],['www.youtube.com','like/like',false],
+        ['example.test','player',false]
+    ]) {
+        c.NativeNet.request('https://'+host+'/youtubei/v1/'+path+'?prettyPrint=false',{method:'POST',body:'{}'},()=>{});
+        assert.equal(!!sent.at(-1).readOnlyPost,read,path);
+        assert.equal(sent.at(-1).quic,'prefer');
+    }
 });
 
 test('ultrawide quality uses YouTube labels and exposes higher VP9 tiers without AV1',()=>{

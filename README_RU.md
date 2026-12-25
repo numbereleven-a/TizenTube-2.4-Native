@@ -100,10 +100,10 @@
 
 Требования: Node.js, PowerShell, Samsung Pepper 42 ARM NaCl SDK, Mbed TLS 3.6.7, zlib 1.3.2, [yt-dlp EJS 0.8.0](https://pypi.org/project/yt-dlp-ejs/0.8.0/) (`lib.min.js` и `core.min.js`) и Tizen Studio CLI с профилем сертификата ТВ.
 
-Передайте локальные пути к зависимостям в параметрах:
+Для нативной сборки также нужны исходники [picotls](https://github.com/h2o/picotls) (проверено на `f06553b`) и [picoquic](https://github.com/private-octopus/picoquic) (проверено на `a4662b0`), даже если QUIC отключён. Передайте корневые каталоги репозиториев, содержащие соответственно `include/picotls.h` и `picoquic/picoquic.h`. При смене зависимостей добавьте `-RebuildLibraries`.
 
 ```powershell
-./scripts/build-native.ps1 -SdkRoot SDK_ROOT -MbedTlsRoot MBEDTLS_ROOT -ZlibRoot ZLIB_ROOT
+./scripts/build-native.ps1 -SdkRoot SDK_ROOT -MbedTlsRoot MBEDTLS_ROOT -ZlibRoot ZLIB_ROOT -PicotlsRoot PICOTLS_ROOT -PicoquicRoot PICOQUIC_ROOT
 npm ci --ignore-scripts
 node scripts/build-decipher.cjs EJS_ROOT
 node --test test/player.test.js test/account.test.js test/playback-controls.test.js test/history-diagnostics.test.js test/settings.test.js test/decipher.test.js test/player-cache.test.js test/search-keyboard.test.js test/shell.test.js

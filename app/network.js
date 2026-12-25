@@ -58,12 +58,16 @@
             try { bodyBuf = bytes(options.body || ''); } catch (e) { callback('Неверная кодировка ответа'); return function () {}; }
             for (name in optHeaders) if (optHeaders.hasOwnProperty(name)) headers += name + ': ' + optHeaders[name] + '\r\n';
             timer = timeout(id, timeoutMs);
-            var request = {type:'request', id:id, host:a.hostname, port:443, path:(a.pathname.charAt(0) === '/' ? '' : '/') + a.pathname + a.search,
-                method:options.method || 'GET', headers:headers, mode:root.playerSettings.tls, body:bodyBuf};
+            var reqPath = (a.pathname.charAt(0) === '/' ? '' : '/') + a.pathname;
+            var request = {type:'request', id:id, host:a.hostname, port:443, path:reqPath + a.search,
+                method:options.method || 'GET', headers:headers, mode:root.playerSettings.tls, quic:root.playerSettings.quic || 'off', body:bodyBuf};
+            // Only these exact YouTube endpoints read data without changing account state.
+            if (request.method === 'POST' && request.host === 'www.youtube.com' &&
+                /^\/youtubei\/v1\/(player|search|browse|next)$/.test(reqPath)) request.readOnlyPost = true;
             if(!options.binary)request.text=true;
             if(options.freshConnection)request.freshConnection=true;
-            var entry = {callback:callback, chunks:[], size:0, status:0, headers:'',binary:!!options.binary,quiet:!!options.quiet,timeoutMs:timeoutMs,currentId:id,timer:timer,request:request,retried:0,phase:a.pathname.indexOf('/api/stats/playback')===0?'playback':a.pathname.indexOf('/api/stats/watchtime')===0?'watchtime':'api'};
-            entry.endpoint=(/\/youtubei\/v1\/(player|search|browse|next)(?:\/|$)/.exec(a.pathname)||[])[1]||(a.hostname==='suggestqueries.google.com'?'suggest':a.hostname==='www.youtube.com'&&a.pathname==='/'?'bootstrap':a.pathname.indexOf('/s/player/')===0?'script':entry.phase);
+            var entry = {callback:callback, chunks:[], size:0, status:0, headers:'',binary:!!options.binary,quiet:!!options.quiet,timeoutMs:timeoutMs,currentId:id,timer:timer,request:request,retried:0,phase:reqPath.indexOf('/api/stats/playback')===0?'playback':reqPath.indexOf('/api/stats/watchtime')===0?'watchtime':'api'};
+            entry.endpoint=(/\/youtubei\/v1\/(player|search|browse|next)(?:\/|$)/.exec(reqPath)||[])[1]||(a.hostname==='suggestqueries.google.com'?'suggest':a.hostname==='www.youtube.com'&&reqPath==='/'?'bootstrap':reqPath.indexOf('/s/player/')===0?'script':entry.phase);
             pending[id] = entry;
             module.postMessage(request);
             return function () {
@@ -85,13 +89,8 @@
             }
             if (m.type === 'done') { if(m.utf8Error)p.utf8Error=true; finish(m.id, p.status >= 200 && p.status < 300 ? null : 'HTTP ' + p.status, true); }
             if (m.type === 'error') {
-                if(root.DebugLog && !p.quiet){var technical=String(m.error||''),number=/:\s*(-?\d+)/.exec(technical);root.DebugLog.record('network',{state:/^DNS/.test(technical)?'dns':/^TCP/.test(technical)?'tcp':/^timeout/.test(technical)?'timeout':/SSL|TLS|X509/.test(technical)?'tls':'transport',code:number?Number(number[1]):0,http:p.status,inputBytes:p.size,retries:p.retried,endpoint:p.endpoint,stage:m.stage,reused:m.reused,offset:m.sent});}
-                // Read-only YouTube POSTs can safely retry a dropped read before any HTTP
-                // response, without replaying mutation POSTs like edit_playlist or like.
-                var readOnlyPost = p.request.host === 'www.youtube.com' &&
-                    p.request.method === 'POST' &&
-                    (p.endpoint === 'player' || p.endpoint === 'search' || p.endpoint === 'next' ||
-                    (p.endpoint === 'browse' && p.request.path.indexOf('/edit_playlist') < 0));
+                if(root.DebugLog && !p.quiet){var technical=String(m.error||''),number=/:\s*(-?\d+)/.exec(technical);root.DebugLog.record('network',{state:/^DNS/.test(technical)?'dns':/^TCP/.test(technical)?'tcp':/^UDP|^QUIC|^HTTP\/3/.test(technical)?'quic':/^timeout/.test(technical)?'timeout':/SSL|TLS|X509/.test(technical)?'tls':'transport',code:number?Number(number[1]):0,http:p.status,inputBytes:p.size,retries:p.retried,endpoint:p.endpoint,stage:m.stage,reused:m.reused,offset:m.sent});}
+                var readOnlyPost = p.request.readOnlyPost === true;
                 var readOnlyPostFailed = readOnlyPost && m.error === 'TCP read: -2';
                 var tlsHandshakeDrop = m.error === 'TCP read: -2' && m.stage === 'tls' && m.sent === 0 &&
                     (p.request.method === 'GET' || readOnlyPost);

@@ -40,7 +40,7 @@ private:
     int next_id_ = -100, initialized_ = 0, session_ = 0;
     bool closing_ = false, wants_open_ = false, pending_paused_ = false;
     pp::VarDictionary pending_open_;
-    std::string user_agent_, mode_;
+    std::string user_agent_, mode_, quic_mode_;
     void Stop();
     void Close();
     void Closed(int32_t);
