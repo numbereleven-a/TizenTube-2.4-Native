@@ -515,8 +515,18 @@
                 if(!video.accountPlayer&&root.Auth&&Auth.signedIn()){var clientTrack=m.state==='audio-error'?1:0;DebugLog.record('metadata',{state:clientTrack?'audio-client-fallback':'video-client-fallback',code:m.code||0});open(video.id,video.title,true,false,null,clientTrack,m.code||0);return;}
                 if(bothDeadHost&&!hostFallbackUsed&&tryFormatFallback(video,m.state==='audio-error'?1:0,m.code))return;
             }
-            if (m.code === -12 && (m.state === 'video-append-error' || m.state === 'audio-append-error') &&
-                tryFormatFallback(video, m.state === 'audio-append-error' ? 1 : 0, m.code)) return;
+            if (m.code === -12 && (m.state === 'video-append-error' || m.state === 'audio-append-error')) {
+                if (tryFormatFallback(video, m.state === 'audio-append-error' ? 1 : 0, m.code)) return;
+                if (video && !video.isLive && currentPair && streamRefreshes < 1) {
+                    streamRefreshes++;
+                    DebugLog.record('metadata', {state: m.state === 'audio-append-error' ? 'audio-append-retry' : 'video-append-retry', code: m.code});
+                    var wantAppendPaused = paused && resumeAt === null;
+                    if (resumeAt === null && position > 0) { resumeAt = position; resumePaused = paused; }
+                    generation++; command('stop'); start(video, currentPair);
+                    if (wantAppendPaused && resumeAt === null) { paused = true; command('pause'); syncPause(); }
+                    return;
+                }
+            }
             if (m.state.indexOf('error')>=0 || m.state==='invalid-url' || m.state==='unavailable' || m.state.indexOf('unsupported')===0) { if(suspendPreloading&&!nativePlayable&&activeSuspendItem){command('stop');restoreSuspendedUi(activeSuspendItem);return;} fail('Плеер: '+m.state+' ('+m.code+')'); return; }
             if (m.state==='seeking') seeking = true;
             if (m.state==='seek-complete') { seeking = false;autoResumeSeek=false;clearTimeout(seekGuard);seekGuard=null;clearSeekPreview();el('time').textContent=video&&video.isLive?clock(position)+' · Прямой эфир':clock(position)+' / '+clock(duration);el('progress').style.width=(video&&video.isLive?100:duration?Math.min(100,position/duration*100):0)+'%';if(suspendPreloading){suspendPreloading=false;activeSuspendItem=null;if(resumeHudDelay){showHud(false,resumeHudDelay);resumeHudDelay=0;}try{el('seek-bar').focus();}catch(e){}} }

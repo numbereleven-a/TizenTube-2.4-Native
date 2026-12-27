@@ -251,6 +251,7 @@ void NativePlayer::Stop() {
     source_.reset();
     for (auto& t : tracks_) t.reset();
     attached_ = started_ = play_started_ = paused_ = eos_ = seeking_ = live_ = false; initialized_ = 0; live_base_ms_.store(-1);
+    state_op_pending_ = want_play_op_ = want_pause_op_ = has_pending_seek_ = false; pending_seek_target_ = 0;
 }
 void NativePlayer::Command(const pp::VarDictionary& m) {
     std::string command = m.Get("command").AsString();
@@ -279,13 +280,31 @@ void NativePlayer::Command(const pp::VarDictionary& m) {
     if (command == "pause") {
         if (paused_) { Status("paused"); return; }
         paused_ = true;
-        if (play_started_) { auto cb = callbacks_.NewCallback(&NativePlayer::Operation); cb.MayForce(player_.Pause(cb)); }
+        if (want_play_op_) {
+            want_play_op_ = false;
+            Status("paused");
+            AppendNext(0); AppendNext(1);
+            return;
+        }
+        if (play_started_) {
+            want_pause_op_ = true;
+            MaybeRunPlaybackOp();
+        }
         Status("paused");
     }
     if (command == "resume") {
-        if (!paused_ && (!started_ || play_started_)) { Status(started_ ? "playing" : "buffering"); return; }
+        if (!paused_ && (!started_ || play_started_ || want_play_op_)) { Status(started_ ? "playing" : "buffering"); return; }
         paused_ = false;
-        if (started_) { play_started_ = true; auto cb = callbacks_.NewCallback(&NativePlayer::Operation); cb.MayForce(player_.Play(cb)); }
+        if (want_pause_op_) {
+            want_pause_op_ = false;
+            Status(started_ ? "playing" : "buffering");
+            AppendNext(0); AppendNext(1);
+            return;
+        }
+        if (started_) {
+            want_play_op_ = true;
+            MaybeRunPlaybackOp();
+        }
         Status(started_ ? "playing" : "buffering");
     }
     if (command == "seek") {
@@ -296,10 +315,56 @@ void NativePlayer::Command(const pp::VarDictionary& m) {
         }
         double max_target = duration_ > 2.0 ? duration_ - 2.0 : std::max(0.0, duration_ - 0.5);
         if (target > max_target) target = max_target;
-        position_ = target; seeking_ = true; eos_ = false;
-        for (auto& t : tracks_) if (t) t->awaiting_seek = true;
-        auto cb = callbacks_.NewCallback(&NativePlayer::SeekDone); cb.MayForce(player_.Seek(target, cb)); Status("seeking");
+        if (PlaybackTransitionBusy()) {
+            has_pending_seek_ = true; pending_seek_target_ = target;
+            position_ = target; seeking_ = true; eos_ = false;
+            Status("seeking");
+            return;
+        }
+        StartSeek(target);
     }
+}
+bool NativePlayer::AnyAppendPending() const {
+    return (tracks_[0] && tracks_[0]->append_pending) || (tracks_[1] && tracks_[1]->append_pending);
+}
+void NativePlayer::StartSeek(double target) {
+    position_ = target; seeking_ = true; eos_ = false;
+    for (auto& t : tracks_) if (t) t->awaiting_seek = true;
+    auto cb = callbacks_.NewCallback(&NativePlayer::SeekDone); cb.MayForce(player_.Seek(target, cb)); Status("seeking");
+}
+void NativePlayer::MaybeRunPlaybackOp() {
+    if (!active_ || state_op_pending_ || AnyAppendPending()) return;
+    if (want_play_op_) {
+        want_play_op_ = false;
+        state_op_pending_ = true;
+        play_started_ = true;
+        auto cb = callbacks_.NewCallback(&NativePlayer::PlaybackOpDone, 1);
+        cb.MayForce(player_.Play(cb));
+    } else if (want_pause_op_) {
+        want_pause_op_ = false;
+        state_op_pending_ = true;
+        auto cb = callbacks_.NewCallback(&NativePlayer::PlaybackOpDone, 0);
+        cb.MayForce(player_.Pause(cb));
+    }
+}
+void NativePlayer::PlaybackOpDone(int32_t code, int is_play) {
+    state_op_pending_ = false;
+    if (!active_) return;
+    if (code != PP_OK) { Operation(code); return; }
+    if (want_play_op_ || want_pause_op_) {
+        MaybeRunPlaybackOp();
+        return;
+    }
+    if (has_pending_seek_) {
+        double target = pending_seek_target_;
+        has_pending_seek_ = false;
+        StartSeek(target);
+        return;
+    }
+    if (is_play && !paused_) Status("playing");
+    else if (!is_play && paused_) Status("paused");
+    AppendNext(0);
+    AppendNext(1);
 }
 void NativePlayer::Close() {
     if (player_.is_null()) { Stop(); Status("stopped"); return; }
@@ -646,6 +711,7 @@ void NativePlayer::Pump(int32_t) {
         AppendNext(i);
         if (!active_) return;  // A synchronous append failure calls Stop().
     }
+    if (want_play_op_ || want_pause_op_) MaybeRunPlaybackOp();
     if (attached_ && drained && !eos_) { eos_ = true; auto cb = callbacks_.NewCallback(&NativePlayer::Operation); cb.MayForce(source_->SetEndOfStream(cb)); }
     if (!started_ && pp::Module::Get()->core()->GetTimeTicks() >= next_report_) {
         next_report_ = pp::Module::Get()->core()->GetTimeTicks() + 2; Status(attached_ ? "buffering" : "loading");
@@ -653,11 +719,11 @@ void NativePlayer::Pump(int32_t) {
     pp::Module::Get()->core()->CallOnMainThread(10, callbacks_.NewCallback(&NativePlayer::Pump));
 }
 void NativePlayer::AppendNext(int index) {
-    if (!active_ || !attached_ || !tracks_[index]) return;
+    if (!active_ || !attached_ || PlaybackTransitionBusy() || !tracks_[index]) return;
     Track& t = *tracks_[index];
     if (t.appending || t.awaiting_seek) return;
     t.appending = true;
-    for (int burst = 0; burst < 16 && active_ && attached_ && tracks_[index] && !tracks_[index]->awaiting_seek; ++burst) {
+    for (int burst = 0; burst < 16 && active_ && attached_ && !PlaybackTransitionBusy() && tracks_[index] && !tracks_[index]->awaiting_seek; ++burst) {
         pthread_mutex_lock(&t.mutex);
         bool can_append = t.configured && t.need && !t.append_pending && !t.queue.empty() &&
                           t.queue.front().pts_ms <= (position_ + 15) * 1000;
@@ -746,14 +812,22 @@ void NativePlayer::Attached(int32_t code) {
 void NativePlayer::Appended(int32_t code, int index) {
     if (!active_ || !tracks_[index]) return;
     Track& t = *tracks_[index];
-    if (t.pending_generation != t.seek_generation || t.awaiting_seek) { t.pending.data.clear(); t.append_pending = false; return; }
+    if (t.pending_generation != t.seek_generation || t.awaiting_seek) {
+        t.pending.data.clear(); t.append_pending = false;
+        if (want_play_op_ || want_pause_op_) MaybeRunPlaybackOp();
+        return;
+    }
     if (code == PP_ERROR_NOQUOTA) {
         pthread_mutex_lock(&t.mutex); t.queued_bytes += t.pending.data.size(); t.queue.push_front(std::move(t.pending)); pthread_mutex_unlock(&t.mutex);
         t.need = false;
     } else if (code != PP_OK) { Status(index == 0 ? "video-append-error" : "audio-append-error", code); Stop(); return; }
     else { t.submitted = t.pending.pts_ms / 1000.0; ++t.packets; t.pending.data.clear(); }
     t.append_pending = false;
-    if (code == PP_OK && t.need && !t.appending) AppendNext(index);
+    if (want_play_op_ || want_pause_op_) {
+        MaybeRunPlaybackOp();
+        return;
+    }
+    if (code == PP_OK && t.need && !t.appending && !PlaybackTransitionBusy()) AppendNext(index);
 }
 void NativePlayer::Operation(int32_t code) { if (code != PP_OK) { Status("operation-error", code); Stop(); } }
 void NativePlayer::SeekDone(int32_t code) {
@@ -769,6 +843,7 @@ void NativePlayer::OnBufferingComplete() {
     if (!active_ || started_) return;
     started_ = true;
     if (paused_) { Status("paused"); return; }
-    play_started_ = true;
-    auto cb = callbacks_.NewCallback(&NativePlayer::Operation); cb.MayForce(player_.Play(cb)); Status("playing");
+    want_pause_op_ = false;
+    want_play_op_ = true;
+    MaybeRunPlaybackOp();
 }

@@ -34,6 +34,8 @@ private:
     std::unique_ptr<pp::ESDataSource_Samsung> source_;
     std::unique_ptr<Track> tracks_[2];
     bool active_ = false, attached_ = false, started_ = false, play_started_ = false, paused_ = false, eos_ = false, seeking_ = false, live_ = false;
+    bool state_op_pending_ = false, want_play_op_ = false, want_pause_op_ = false, has_pending_seek_ = false;
+    double pending_seek_target_ = 0;
     std::atomic<int64_t> live_base_ms_;
     double duration_ = 0, position_ = 0;
     double next_report_ = 0;
@@ -56,6 +58,11 @@ private:
     void Appended(int32_t, int index);
     void Operation(int32_t);
     void SeekDone(int32_t);
+    bool AnyAppendPending() const;
+    bool PlaybackTransitionBusy() const { return state_op_pending_ || want_play_op_ || want_pause_op_; }
+    void MaybeRunPlaybackOp();
+    void PlaybackOpDone(int32_t code, int is_play);
+    void StartSeek(double target);
     void Status(const char* state, int code = 0);
 #ifdef TTL_TEST_HTTP_FAILURES
     int test_http_track_=-1,test_http_count_=0,test_http_status_=503;
