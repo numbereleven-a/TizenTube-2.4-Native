@@ -4,7 +4,8 @@ test('settings navigate with the remote, persist categories and require confirma
     const document={activeElement:null,createElement(){const n={children:[],hidden:false,appendChild(c){this.children.push(c);c.parentNode=this;},focus(){document.activeElement=this;if(this.onfocus)this.onfocus();},contains(target){return this===target||this.children.some(c=>c.contains(target));}};Object.defineProperty(n,'textContent',{set(v){this.text=v;this.children=[];},get(){return this.text;}});return n;},getElementById(id){return nodes[id]||(nodes[id]=this.createElement());}};
     document.getElementById('home').hidden=false;document.getElementById('settings').hidden=false;
     let diagEnabled=false,diagCleared=0,diagEntries=[{ms:100,event:'old',state:'boot'},{ms:9500,event:'newest',state:'playing',position:12.5,duration:200}];
-    const c={document,playerSettings:{autoplay:false,recommendations:true,language:'ru',diagnostics:false,sponsor:true,sponsorCategories:['sponsor'],sponsorMarkers:true,sponsorNotice:true},saveSettings(){saved++;return true;},Auth:{accounts:()=>[],signedIn:()=>false,reset(){resets++;}},location:{reload(){reloads++;}},DebugLog:{read:()=>diagEntries.slice(),setEnabled(v){diagEnabled=!!v;},clear(){diagCleared++;diagEntries=[];}}};
+    let ssSynced=0,ssPreviewed=0;
+    const c={document,playerSettings:{autoplay:false,recommendations:true,language:'ru',diagnostics:false,screensaver:true,screensaverDelay:20,screensaverStyle:'marble',sponsor:true,sponsorCategories:['sponsor'],sponsorMarkers:true,sponsorNotice:true},saveSettings(){saved++;return true;},syncScreenSaver(){ssSynced++;},ScreenSaver:{show(p){if(p)ssPreviewed++;}},Auth:{accounts:()=>[],signedIn:()=>false,reset(){resets++;}},location:{reload(){reloads++;}},DebugLog:{read:()=>diagEntries.slice(),setEnabled(v){diagEnabled=!!v;},clear(){diagCleared++;diagEntries=[];}}};
     vm.createContext(c);vm.runInContext(fs.readFileSync('app/settings.js','utf8'),c);c.SettingsUI.mount();c.SettingsUI.open();
     const buttons=()=>nodes['settings-options'].children,click=part=>buttons().find(b=>b.textContent.includes(part)).onclick();
     assert.equal(buttons()[0].textContent,'О приложении');
@@ -20,6 +21,12 @@ test('settings navigate with the remote, persist categories and require confirma
     click('Отключён (только TCP+TLS)');assert.equal(c.playerSettings.quic,'off');
     click('Резервный (после TCP+TLS)');assert.equal(c.playerSettings.quic,'fallback');
     document.getElementById('settings-button').focus();c.SettingsUI.key(27);assert.match(nodes['settings-heading'].textContent,/Воспроизведение/);c.SettingsUI.key(27);
+    click('Интерфейс');
+    click('Защита экрана · Включено');click('Отключено');assert.equal(c.playerSettings.screensaver,false);click('Включено');assert.equal(c.playerSettings.screensaver,true);
+    c.SettingsUI.key(27);click('Задержка защиты экрана · 20 мин');click('10 мин');assert.equal(c.playerSettings.screensaverDelay,10);
+    c.SettingsUI.key(27);click('Стиль защиты экрана · Мраморный туман');click('Северное сияние');assert.equal(c.playerSettings.screensaverStyle,'aurora');
+    c.SettingsUI.key(27);click('Предпросмотр защиты экрана');assert.equal(ssPreviewed,1);assert.ok(ssSynced>=4);
+    c.SettingsUI.key(27);
     click('Настройки SponsorBlock');click('Заставки');assert.ok(c.playerSettings.sponsorCategories.includes('intro'));
     assert.match(document.activeElement.textContent,/Заставки/);c.SettingsUI.key(37);
     click('Диагностика · Отключено');
@@ -71,6 +78,10 @@ test('English labels and messages translate while stream numbers remain unchange
     assert.equal(c.I18n.text('QUIC / HTTP/3 · Резервный (после TCP+TLS)'),'QUIC / HTTP/3 · Fallback (after TCP+TLS)');
     assert.equal(c.I18n.text('QUIC / HTTP/3 · Только QUIC (без TCP+TLS)'),'QUIC / HTTP/3 · QUIC only (no TCP+TLS)');
     assert.equal(c.I18n.text('QUIC / HTTP/3 · Отключён (только TCP+TLS)'),'QUIC / HTTP/3 · Off (TCP+TLS only)');
+    assert.equal(c.I18n.text('Защита экрана · Включено'),'Screen protection · On');
+    assert.equal(c.I18n.text('Задержка защиты экрана · 20 мин'),'Screen protection delay · 20 min');
+    assert.equal(c.I18n.text('Стиль защиты экрана · Мраморный туман'),'Screen protection style · Liquid marble');
+    assert.equal(c.I18n.text('Предпросмотр защиты экрана'),'Preview screen protection');
     assert.equal(c.I18n.text('Запись диагностики · Включено'),'Diagnostic logging · On');
     assert.equal(c.I18n.text('Открыть журнал'),'View log');
     assert.equal(c.I18n.text('Очистить журнал'),'Clear log');

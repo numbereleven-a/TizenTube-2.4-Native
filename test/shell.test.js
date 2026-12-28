@@ -48,6 +48,10 @@ test('home rows and sections keep separate continuations and ignore detached res
     s.key(40);assert.equal(s.requests[0].token,'section-two');const before=s.document.activeElement;
     s.requests.shift().cb(null,{items:[],shelves:[{title:'Third',items:items(15,5),continuation:'row-three'}],continuation:''});assert.equal(s.nodes.results.children.length,3);assert.equal(s.document.activeElement,before);
     s.key(40);const pending=s.requests.shift();assert.equal(pending.token,'row-three');s.c.Shell.select('search');pending.cb(null,{items:items(20,5),continuation:''});assert.equal(s.nodes.results.children.length,0);
+    // Returning focus to the first shelf or top header resets #content.scrollTop so header never clips above screen.
+    s.c.Shell.select('home',false,true);s.requests.shift().cb(null,{items:[],shelves:[{title:'First',items:items(0,4)},{title:'Second',items:items(4,4)}],continuation:''});
+    s.nodes.content.scrollTop=180;s.key(40);s.nodes.content.scrollTop=180;s.key(38);assert.equal(s.nodes.content.scrollTop,0);
+    s.nodes.content.scrollTop=95;s.key(38);assert.equal(s.nodes.content.scrollTop,0);
 });
 test('search button D-pad, paginated search and signed-in retry state behave cleanly',()=>{
     const s=setup();

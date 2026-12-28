@@ -178,7 +178,35 @@
     }
     function current(){return active==='channel'?channelSection:active==='channels'?{title:'Мои каналы',feed:'FEchannels'}:sections.filter(function(s){return s.id===active;})[0];}
     function status(s){var node=el('status');node.className='';node.textContent=s;}
-    function focus(node){if(!node)return;node.focus();if(node.className.indexOf('card')>=0){var row=node.parentNode;if(row.className==='video-row'){var left=node.offsetLeft-row.offsetLeft;if(left<row.scrollLeft || left+node.offsetWidth>row.scrollLeft+row.clientWidth)row.scrollLeft=Math.max(0,left-40);}if(node.scrollIntoViewIfNeeded)node.scrollIntoViewIfNeeded(false);paginate(node);}thumbnails();}
+    function isTopElement(node){
+        if(!node)return false;
+        var id=node.id;
+        if(id==='top-search'||id==='top-account'||id==='settings-button'||id==='my-channels'||id==='query'||id==='search')return true;
+        var cats=el('categories'),filters=el('search-filters');
+        if((cats&&cats.contains(node))||(filters&&filters.contains(node)))return true;
+        if(node.className&&node.className.indexOf('card')>=0){
+            var row=node.parentNode,results=el('results');
+            if(!row||!results)return false;
+            if(row.className==='video-row')return row.parentNode===results.firstChild;
+            if(row.className==='video-grid'){var idx=Array.prototype.indexOf.call(row.children,node);return idx>=0&&idx<4;}
+        }
+        return false;
+    }
+    function focus(node){
+        if(!node)return;
+        node.focus();
+        var atTop=isTopElement(node);
+        if(node.className.indexOf('card')>=0){
+            var row=node.parentNode;
+            if(row.className==='video-row'){var left=node.offsetLeft-row.offsetLeft;if(left<row.scrollLeft || left+node.offsetWidth>row.scrollLeft+row.clientWidth)row.scrollLeft=Math.max(0,left-40);}
+            if(atTop){var content=el('content');if(content)content.scrollTop=0;}
+            else if(node.scrollIntoViewIfNeeded)node.scrollIntoViewIfNeeded(false);
+            paginate(node);
+        }else if(atTop){
+            var topContent=el('content');if(topContent)topContent.scrollTop=0;
+        }
+        thumbnails();
+    }
     function rail(value){railFocus=value;el('rail').className=value?'expanded':'';if(value)focus(el('nav-'+sections[selected].id));}
     function cancelHold(){if(holdTimer){clearTimeout(holdTimer);holdTimer=null;}holdTarget=null;}
     function reset(){serial++;busy=false;autoFailed=false;emptyRetry=false;continuation='';deferredItems=[];cancelHold();clearImages();el('results').textContent='';el('more').hidden=true;el('feed-loading').hidden=true;el('empty-login').textContent='Аккаунт';}

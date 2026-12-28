@@ -8,7 +8,7 @@
     function render(title){heading.textContent=t(title);host.textContent='';description.textContent='';rows.forEach(function(r,index){var b=document.createElement('button');b.type='button';b.textContent=t(r.label);b.onclick=function(){r.action();};b.onfocus=function(){selected=index;description.textContent=t(r.description||'');};host.appendChild(b);});focus(0);}
     function label(value){return value?'Включено':'Отключено';}
     function goBack(){if(page==='choice'||page==='qr'||page==='confirm')choiceBack();else if(page==='history')privacy();else if(page==='diagnostics')diagnosticsMenu();else main();}
-    function choose(title,key,options,help){if(page!=='choice')choiceBack=page==='playback'?playback:page==='interface'?interfaceSettings:page==='sponsor'?sponsor:page==='privacy'?privacy:page==='diagnostics-menu'?diagnosticsMenu:main;page='choice';rows=[];row('Назад',choiceBack);options.forEach(function(o){row((playerSettings[key]===o[0]?'✓ ':'')+o[1],function(){var old=playerSettings[key];playerSettings[key]=o[0];if(!saveSettings()){playerSettings[key]=old;return;}if(root.syncCaptionStyle)root.syncCaptionStyle();if(key==='diagnostics'&&root.DebugLog&&DebugLog.setEnabled)DebugLog.setEnabled(playerSettings.diagnostics);if(key==='language'){location.reload();return;}choose(title,key,options,help);focus(options.indexOf(o)+1);},help);});render(title);description.textContent=t(help||'');}
+    function choose(title,key,options,help){if(page!=='choice')choiceBack=page==='playback'?playback:page==='interface'?interfaceSettings:page==='sponsor'?sponsor:page==='privacy'?privacy:page==='diagnostics-menu'?diagnosticsMenu:main;page='choice';rows=[];row('Назад',choiceBack);options.forEach(function(o){row((playerSettings[key]===o[0]?'✓ ':'')+o[1],function(){var old=playerSettings[key];playerSettings[key]=o[0];if(!saveSettings()){playerSettings[key]=old;return;}if(root.syncCaptionStyle)root.syncCaptionStyle();if(root.syncScreenSaver&&(key==='screensaver'||key==='screensaverDelay'||key==='screensaverStyle'))root.syncScreenSaver();if(key==='diagnostics'&&root.DebugLog&&DebugLog.setEnabled)DebugLog.setEnabled(playerSettings.diagnostics);if(key==='language'){location.reload();return;}choose(title,key,options,help);focus(options.indexOf(o)+1);},help);});render(title);description.textContent=t(help||'');}
     function toggle(title,key,help){choose(title,key,[[true,'Включено'],[false,'Отключено']],help);}
     function confirmation(title,help,action,cancel){page='confirm';choiceBack=cancel||main;rows=[];row('Отмена',choiceBack,help);row('Подтвердить',action,help);render(title);description.textContent=t(help);}
     function accountHistory(title,help){page='history';rows=[];row('Назад',privacy);row('Открыть настройки Google по QR-коду',function(){qr('https://myactivity.google.com/product/youtube',title,help);},help);render(title);description.textContent=t(help);}
@@ -63,6 +63,7 @@
     var audioLabels={auto:'По языку интерфейса',original:'Оригинал',ru:'Русский',en:'English',uk:'Українська',de:'Deutsch',fr:'Français',es:'Español',it:'Italiano',pt:'Português',pl:'Polski',tr:'Türkçe'};
     var captionSizeLabels={small:'Маленький',medium:'Обычный',large:'Крупный'};
     var quicLabels={off:'Отключён (только TCP+TLS)',fallback:'Резервный (после TCP+TLS)',prefer:'Приоритетный (с откатом на TCP+TLS)',only:'Только QUIC (без TCP+TLS)'};
+    var screensaverLabels={marble:'Мраморный туман',aurora:'Северное сияние',nebula:'Тёмная лава',prism:'Дымка-призма'};
     function playback(){clean();page='playback';row('Назад',main);
         row('Автовоспроизведение следующего видео · '+label(playerSettings.autoplay),function(){toggle('Автовоспроизведение следующего видео','autoplay','Сразу после окончания ролика воспроизводить следующее видео, предложенное YouTube.');});
         row('Кодек · '+(playerSettings.codec==='vp9'?'VP9':'H.264'),function(){choose('Кодек','codec',[['h264','H.264'],['vp9','VP9']],'Предпочтительный аппаратный видеокодек. VP9 позволяет смотреть 1440p и 4K.');});
@@ -82,6 +83,13 @@
     function interfaceSettings(){clean();page='interface';row('Назад',main);
         row('Рекомендации на этом устройстве · '+label(playerSettings.recommendations),function(){toggle('Рекомендации на этом устройстве','recommendations','Показывать рекомендованный контент на главной странице TizenTube-2.4-Native. Подписки и поиск останутся доступны.');});
         row('Язык · '+(playerSettings.language==='en'?'English':'Русский'),function(){choose('Язык','language',[['ru','Русский'],['en','English']],'Кнопки и текст приложения. После изменения приложение перезагрузится.');});
+        var ssHelp='Мягкая переливающаяся заставка поверх статичного экрана (главная, пауза, настройки, QR-код). Первое нажатие любой кнопки только снимает защиту.';
+        row('Защита экрана · '+label(playerSettings.screensaver!==false),function(){toggle('Защита экрана','screensaver',ssHelp);},ssHelp);
+        var delay=playerSettings.screensaverDelay||20;
+        row('Задержка защиты экрана · '+delay+' мин',function(){choose('Задержка защиты экрана','screensaverDelay',[[5,'5 мин'],[10,'10 мин'],[15,'15 мин'],[20,'20 мин'],[30,'30 мин'],[60,'60 мин']],'Время бездействия на статичном экране до включения защиты. Не срабатывает во время воспроизведения видео.');},'Время бездействия на статичном экране до включения защиты. Не срабатывает во время воспроизведения видео.');
+        var ssStyle=playerSettings.screensaverStyle||'marble';
+        row('Стиль защиты экрана · '+(screensaverLabels[ssStyle]||screensaverLabels.marble),function(){choose('Стиль защиты экрана','screensaverStyle',[['marble',screensaverLabels.marble],['aurora',screensaverLabels.aurora],['nebula',screensaverLabels.nebula],['prism',screensaverLabels.prism]],'Внешний вид заставки. Через 20 минут работы защита дополнительно затемняется.');},'Внешний вид заставки. Через 20 минут работы защита дополнительно затемняется.');
+        row('Предпросмотр защиты экрана',function(){if(root.ScreenSaver)ScreenSaver.show(true);},'Запустить выбранную заставку прямо сейчас. Нажмите любую кнопку, чтобы вернуться.');
         render('Интерфейс');
     }
     function pad(str,len,right){str=String(str);while(str.length<len)str=right?str+' ':' '+str;return str;}
@@ -163,7 +171,7 @@
             if(key===40){notice.scrollTop=(notice.scrollTop||0)+620;return true;}
             if((notice.scrollTop||0)>0){notice.scrollTop=Math.max(0,notice.scrollTop-620);return true;}
         }
-        if(key===38||key===40){if(key===38&&selected===0){el('settings-button').focus();return true;}focus(selected+(key===38?-1:1));return true;}
+        if(key===38||key===40){if(key===38&&selected===0){el('settings-button').focus();var sc=el('content');if(sc)sc.scrollTop=0;return true;}focus(selected+(key===38?-1:1));return true;}
         if(key===37){if(page==='main')return false;goBack();return true;}
         if(key===39){if(rows[selected])rows[selected].action();return true;}return false;
     }};
